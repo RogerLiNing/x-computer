@@ -26,7 +26,7 @@ X 的 WebSocket 升级由 `server/src/nodes/upgradeRouter.ts` 统一分发：`/w
 ## 部署一台节点
 
 1. 在 X 里（登录后）生成令牌：`POST /api/nodes/enroll-tokens {"name":"香港02","labels":["overseas"]}`，令牌 24 小时有效、只能用一次。
-2. 把二进制拷到服务器：`scripts/build-node-agent.sh` 产出 `node-agent/dist/x-node-linux-x64`（以及 arm64）。
+2. 把二进制拷到服务器：`scripts/build-node-agent.sh` 产出 `node-agent/dist/x-node-linux-x64`（以及 arm64）。生产站点已镜像一份：`curl -fsSL -o x-node https://x.itoolcloud.cn/downloads/x-node-linux-x64`（放在 1Panel 站点目录 `downloads/` 下，部署脚本不会动它；更新二进制时记得同步替换）。国内机器从美国机房拉取很慢，可先下到一台国内节点再内网分发。
 3. 在服务器上：
 
 ```bash
@@ -50,6 +50,10 @@ WantedBy=multi-user.target
 ```
 
 配置文件在 `~/.x-node/config.json`（可用 `X_NODE_HOME` 改目录）。
+
+反向代理必须放行 `/api/nodes/ws` 的 WebSocket 升级（`proxy_http_version 1.1`、`Upgrade`/`Connection "upgrade"` 头、长 `proxy_read_timeout`），否则节点日志会反复出现「Expected 101 status code」。参考 `docs/openresty-x-computer.conf` 中的 `location = /api/nodes/ws`。
+
+2026-11-09 已接入：`box-16c32g`（16核32G，标签 x86,compute）、`zhenjiang-r3`（镇江挂机宝，标签 cn-mainland,vps）。只接个人机器，公司设备不作节点。
 
 ## 在 X 里使用
 
