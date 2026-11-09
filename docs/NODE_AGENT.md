@@ -1,4 +1,4 @@
-# 节点子智能体 x-node（第一期）
+# 节点子智能体 x-node（第一、二期）
 
 更新：2026-11-09。让每台服务器上跑一个常驻的 X 子智能体：X 主脑派目标，节点自己想、自己做、实时汇报，模型推理由 X 代为调用。
 
@@ -62,9 +62,20 @@ WantedBy=multi-user.target
 - 节点提问时任务进入 `waiting_user`，用 `node.task_answer` 或 `POST /api/nodes/tasks/:id/answer` 回答。
 - `node.exec` 直接跑一条命令并回传输出，适合短小明确的操作。
 
-## 第一期边界
+## 第二期（2026-11-09）
 
-- 任务进度存库并广播到网页客户端，但前端「节点」面板尚未做；QQ 侧目前只收完成/失败/提问通知。
-- 节点任务的成果文件留在节点工作区，第二期再同步回用户沙箱。
-- 还没有按标签自动调度与多节点并行团队；`x.run_agent` 暂未接入 node 提供方。
-- 节点二进制每个任务串行执行多个 `task/assign` 会并发运行，上限由节点机器资源决定，尚无排队。
+| 能力 | 做法 |
+|---|---|
+| 成果回传 | 任务完成后 X 通过 `fs/read` 把节点产出的文件拉回用户沙箱 `节点成果/<节点名>/<任务id>/…`（`server/src/nodes/resultSync.ts`）。文本走 utf8，二进制走 base64（节点侧 `transfer.ts`）。单文件 2MB、单任务 20 个以内；超出的留在节点上并在结果的 `syncFailed` 里说明。通知正文带上存放路径。 |
+| 按标签调度 | `node.run(node:"cn-mainland")` 给标签时，在带该标签的在线节点中选运行任务最少、每核负载最低的一台（`schedule.ts#pickNode`）；id 和名称仍然精确匹配。 |
+| 并行 | `node.run_many(node, goals[])` 把多个独立目标按负载轮转分摊到同标签的在线节点，最多 32 个；没有在线节点时全部排队到第一台。 |
+| 节点智能体 | `x.create_agent` / `x.update_agent` 新增 `node` 字段。设置后 `x.run_agent`、团队、群组里的这个智能体不在 X 进程内跑，而是作为节点任务由该节点的子智能体执行（`agentProvider.ts`），智能体的系统提示词作为任务背景传过去；X 轮询等待结果，节点提问或失败都会以错误返回给调用方。 |
+| 一键接入 | `scripts/x-node-install.sh` 发布在 `https://x.itoolcloud.cn/downloads/x-node-install.sh`。在节点面板点「接入服务器」生成令牌，复制形如 `curl -fsSL …/x-node-install.sh | bash -s -- xn_… --name hk-02 --labels overseas` 的命令到服务器执行即可：下载、校验、注册、systemd 常驻一步完成。不带令牌重跑只更新二进制并重启。`scripts/publish-node-agent.sh` 负责编译并把二进制、sha256、安装脚本推到站点。 |
+| 节点面板 | 桌面新增「节点」应用（`frontend/src/components/apps/NodesApp.tsx`）：节点卡片（在线、标签、负载、内存、运行中任务）、接入面板、派任务表单（可选节点或标签）、任务列表（状态、进度、结果、回传文件、回答提问、取消）。WebSocket 的 `node_online/offline`、`node_task_progress/updated` 触发刷新；通知链接 `app:node-task:<id>` 打开面板并定位任务。 |
+| QQ 渠道 | 私聊可用 `node.list/run/run_many/task_status/task_answer/task_cancel`；`node.exec` 与 `shell.run` 一样不在 QQ 开放。 |
+
+## 仍未做
+
+- 节点上传的成果超过 2MB 时的分块传输；节点间文件传递。
+- 节点任务排队：同一节点收到多个 `task/assign` 会并发运行，上限由机器决定。
+- 节点侧二进制自动升级（目前靠 `x-node-install.sh` 重跑）。
