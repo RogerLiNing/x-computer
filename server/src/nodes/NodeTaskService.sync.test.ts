@@ -27,6 +27,23 @@ describe('NodeTaskService result sync', () => {
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ result: expect.objectContaining({ synced: [{ path: '节点成果/hk/t/report.md', size: 5 }] }) }), 'completed');
   });
 
+  it('spreads many goals over the online nodes that carry a label and picks the idle one for a single task', async () => {
+    const a = (await registry.enroll((await registry.createEnrollToken('roger', { name: 'a', labels: ['cn'] })).token)).node;
+    const b = (await registry.enroll((await registry.createEnrollToken('roger', { name: 'b', labels: ['cn'] })).token)).node;
+    const c = (await registry.enroll((await registry.createEnrollToken('roger', { name: 'c', labels: ['cn'] })).token)).node;
+    await registry.touch(a.id, { metrics: { load1: 0, memoryUsedMb: 0, memoryTotalMb: 1, runningTasks: 3, uptimeSec: 1 } });
+    await registry.touch(b.id, { metrics: { load1: 0, memoryUsedMb: 0, memoryTotalMb: 1, runningTasks: 0, uptimeSec: 1 } });
+    const online = new Set([a.id, b.id]);
+    const gateway = { assignTask: vi.fn(() => true), send: vi.fn(() => true), isOnline: (id: string) => online.has(id) } as never;
+    const service = new NodeTaskService({ db, registry, gateway });
+    expect((await service.create('roger', 'cn', '单个')).nodeName).toBe('b');
+    const many = await service.createMany('roger', 'cn', ['一', '二', '三']);
+    expect(many.map((task) => [task.goal, task.nodeName])).toEqual([['一', 'b'], ['二', 'a'], ['三', 'b']]);
+    expect(many.every((task) => task.status === 'running')).toBe(true);
+    await expect(service.createMany('roger', 'nowhere', ['x'])).rejects.toThrow(/找不到/);
+    expect(c.id).toBeTruthy();
+  });
+
   it('does not block completion when syncing throws', async () => {
     const { node } = await registry.enroll((await registry.createEnrollToken('roger', { name: 'hk' })).token);
     const gateway = { assignTask: vi.fn(() => true), send: vi.fn(() => true), isOnline: () => true } as never;

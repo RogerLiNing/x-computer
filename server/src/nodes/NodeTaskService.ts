@@ -5,6 +5,7 @@ import { serverLogger } from '../observability/ServerLogger.js';
 import type { NodeGateway } from './NodeGateway.js';
 import type { NodeRecord, NodeRegistry } from './NodeRegistry.js';
 import type { ResultSyncOutcome, ResultSyncTask } from './resultSync.js';
+import { pickNode, spreadGoals } from './schedule.js';
 
 export type NodeTaskStatus = 'queued' | 'running' | 'waiting_user' | 'completed' | 'failed' | 'cancelled';
 
@@ -37,6 +38,9 @@ export interface NodeTaskServiceOptions {
 }
 
 const MAX_PROGRESS = 200;
+const MAX_FAN_OUT = 32;
+
+export interface TaskOptions { context?: string; allowedTools?: string[]; maxSteps?: number }
 const parse = <T,>(raw: string | null, fallback: T): T => { if (!raw) return fallback; try { return JSON.parse(raw) as T; } catch { return fallback; } };
 
 function toTask(row: Row): NodeTask {
@@ -56,10 +60,28 @@ export class NodeTaskService {
     void this.ready.catch((error: unknown) => serverLogger.warn('nodes', '创建 x_node_tasks 表失败', error instanceof Error ? error.message : String(error)));
   }
 
-  async create(userId: string, nodeRef: string, goal: string, options: { context?: string; allowedTools?: string[]; maxSteps?: number } = {}): Promise<NodeTask> {
+  /** A label picks the least-loaded online node carrying it; an id or name is exact. */
+  async create(userId: string, nodeRef: string, goal: string, options: TaskOptions = {}): Promise<NodeTask> {
     await this.ready;
-    const node = await this.options.registry.resolve(userId, nodeRef);
+    const node = pickNode(await this.options.registry.list(userId), nodeRef, (id) => this.options.gateway.isOnline(id));
     if (!node) throw new Error(`找不到节点「${nodeRef}」`);
+    return this.createOn(node, userId, goal, options);
+  }
+
+  /** Spreads several goals over the online nodes carrying a label (round-robin by load). */
+  async createMany(userId: string, nodeRef: string, goals: readonly string[], options: TaskOptions = {}): Promise<NodeTask[]> {
+    await this.ready;
+    const cleaned = goals.map((goal) => goal.trim()).filter(Boolean);
+    if (!cleaned.length) throw new Error('goals 至少一项');
+    if (cleaned.length > MAX_FAN_OUT) throw new Error(`一次最多派 ${MAX_FAN_OUT} 个目标`);
+    const plan = spreadGoals(await this.options.registry.list(userId), nodeRef, cleaned, (id) => this.options.gateway.isOnline(id));
+    if (!plan.length) throw new Error(`找不到节点「${nodeRef}」`);
+    const created: NodeTask[] = [];
+    for (const item of plan) created.push(await this.createOn(item.node, userId, item.goal, options));
+    return created;
+  }
+
+  private async createOn(node: NodeRecord, userId: string, goal: string, options: TaskOptions): Promise<NodeTask> {
     const trimmed = goal.trim();
     if (!trimmed) throw new Error('goal 必填');
     const now = Date.now();
@@ -69,7 +91,7 @@ export class NodeTaskService {
     return (await this.get(userId, task.id)) ?? task;
   }
 
-  private async dispatch(task: NodeTask, options: { context?: string; allowedTools?: string[]; maxSteps?: number } = {}): Promise<void> {
+  private async dispatch(task: NodeTask, options: TaskOptions = {}): Promise<void> {
     const sent = this.options.gateway.assignTask(task.nodeId, { taskId: task.id, userId: task.userId, goal: task.goal, ...options });
     if (sent) await this.setStatus(task.userId, task.id, 'running');
   }
