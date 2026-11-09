@@ -10,9 +10,16 @@ describe('channelRunPolicy', () => {
     expect(policy.systemPrompt).not.toContain('无权');
   });
 
+  it('私聊可以查看节点和派节点任务，但不能直接在节点上执行命令', () => {
+    const policy = channelRunPolicy({ targetType: 'private' });
+    expect(policy.allowedToolNames).toEqual(expect.arrayContaining(['node.list', 'node.run', 'node.task_status', 'node.task_answer', 'node.task_cancel']));
+    expect(policy.allowedToolNames).not.toContain('node.exec');
+    expect(policy.systemPrompt).toContain('节点');
+  });
+
   it('私聊也不开放高风险工具', () => {
     const tools = channelRunPolicy({ targetType: 'private' }).allowedToolNames;
-    for (const risky of ['shell.run', 'x.send_qq', 'x.send_email', 'capability.load', 'x.schedule_reminder']) {
+    for (const risky of ['shell.run', 'node.exec', 'x.send_qq', 'x.send_email', 'capability.load', 'x.schedule_reminder']) {
       expect(tools).not.toContain(risky);
     }
   });

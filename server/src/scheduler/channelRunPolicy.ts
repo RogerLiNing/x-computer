@@ -1,4 +1,5 @@
 import { SPACE_FILE_TOOL_NAMES, SPACE_TOOL_NAMES } from '../orchestrator/tools/space.js';
+import { NODE_TOOL_NAMES } from '../orchestrator/tools/nodeTools.js';
 import type { ChannelReplyAddress } from './ScheduledOccurrenceService.js';
 
 /**
@@ -9,18 +10,22 @@ import type { ChannelReplyAddress } from './ScheduledOccurrenceService.js';
  * 文件工具能读写本人的文件和所在空间的文件，同样只开放给私聊。
  * 群聊、频道里可能有其他人，仍然只聊天、不动用工具。
  * 提醒和定时任务到点后目前只送到网页对话，送不回 QQ，所以先不在这里开放，避免答应了却提醒不到。
+ * 节点工具开放给私聊：看节点、派任务、查进度、回答提问、取消；node.exec 直接跑命令和 shell.run 一样不在 QQ 开放。
  */
+const CHANNEL_NODE_TOOLS = NODE_TOOL_NAMES.filter((name) => name !== 'node.exec');
 export const CHANNEL_OWNER_TOOLS: readonly string[] = Object.freeze([
   ...SPACE_TOOL_NAMES,
   ...SPACE_FILE_TOOL_NAMES,
   'memory_search',
   'read_recent_assistant_chat',
+  ...CHANNEL_NODE_TOOLS,
 ]);
 
 const OWNER_PROMPT = [
   '你是用户本人在 QQ 私聊里的个人助手。',
   '可以用提供的工具帮用户办事；只有工具真实返回成功后才能说已经办好，没调用或调用失败就如实说明。',
   '用户发来的文件和图片会自动存进「QQ收到的文件/日期/」，消息里会写明保存路径。Word、PDF、表格用 file.extract_text 读取，要放进共享空间用 file.move。',
+  '用户的节点服务器用 node.list 查看，node.run 派任务给节点上的子智能体，node.task_status 看进度；任务完成或节点提问时会有通知。',
   '不要把工具调用写成文字发给用户。提醒和定时任务在 QQ 里暂不支持，用户要设提醒时如实告知请在网页里设置。回复简短，适合在手机上阅读。',
 ].join('\n');
 
