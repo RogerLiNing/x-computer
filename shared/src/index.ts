@@ -197,6 +197,7 @@ export type BuiltinAppId =
   | 'canvas'
   | 'diff'
   | 'system-monitor'
+  | 'nodes'
   | 'quick-notes'
   | 'pomodoro'
   | 'world-clock'

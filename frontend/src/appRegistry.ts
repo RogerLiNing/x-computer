@@ -59,6 +59,7 @@ const BUILTIN_MANIFESTS_RAW: AppManifest[] = [
   { id: 'canvas', name: getAppName('canvas'), description: getAppDescription('canvas'), source: 'builtin', icon: 'Image' },
   { id: 'diff', name: getAppName('diff'), description: getAppDescription('diff'), source: 'builtin', icon: 'GitCompare' },
   { id: 'system-monitor', name: getAppName('system-monitor'), description: getAppDescription('system-monitor'), source: 'builtin', icon: 'Activity' },
+  { id: 'nodes', name: getAppName('nodes'), description: getAppDescription('nodes'), source: 'builtin', icon: 'Server' },
   { id: 'quick-notes', name: getAppName('quick-notes'), description: getAppDescription('quick-notes'), source: 'builtin', icon: 'StickyNote' },
   { id: 'pomodoro', name: getAppName('pomodoro'), description: getAppDescription('pomodoro'), source: 'builtin', icon: 'Timer' },
   { id: 'world-clock', name: getAppName('world-clock'), description: getAppDescription('world-clock'), source: 'builtin', icon: 'Globe' },
@@ -119,6 +120,7 @@ const DEFAULT_SIZES: Record<BuiltinAppId, { width: number; height: number }> = {
   canvas: { width: 900, height: 640 },
   diff: { width: 900, height: 640 },
   'system-monitor': { width: 680, height: 560 },
+  nodes: { width: 900, height: 640 },
   'quick-notes': { width: 720, height: 540 },
   'pomodoro': { width: 400, height: 560 },
   'world-clock': { width: 560, height: 500 },
@@ -159,6 +161,7 @@ function getBuiltinPermissions(id: BuiltinAppId): string[] {
     case 'chat':
     case 'x':
     case 'agent-manager':
+    case 'nodes':
       return ['llm', 'tools.execute'];
     case 'email':
       return ['network', 'email.read', 'email.send'];

@@ -184,6 +184,22 @@ function getDefaultHeaders(): Record<string, string> {
   return headers;
 }
 
+
+// ── 节点（x-node） ──────────────────────────────────────────
+export interface NodeInfo {
+  id: string; name: string; labels: string[]; online: boolean; lastSeenAt?: number; createdAt: number;
+  specs?: { hostname: string; platform: string; arch: string; cpus: number; memoryMb: number; agentVersion: string };
+  metrics?: { load1: number; memoryUsedMb: number; memoryTotalMb: number; diskFreeMb?: number; runningTasks: number; uptimeSec: number };
+}
+export interface NodeTaskInfo {
+  id: string; nodeId: string; nodeName: string; goal: string;
+  status: 'queued' | 'running' | 'waiting_user' | 'completed' | 'failed' | 'cancelled';
+  progress: Array<{ kind: string; at: number; text?: string; toolName?: string; step?: number }>;
+  result?: { ok: boolean; content: string; error?: string; steps: number; modelCalls: number; files?: Array<{ path: string; size: number }>; synced?: Array<{ path: string; size: number }>; syncFailed?: Array<{ path: string; error: string }> };
+  question?: { questionId: string; question: string; options?: string[] };
+  createdAt: number; updatedAt: number;
+}
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const url = `${BASE}${path}`;
   const method = options?.method ?? 'GET';
@@ -1648,6 +1664,16 @@ export const api = {
   getAppVersions: (appId:string) => request<{versions:Array<{id:string;name:string;createdAt:number}>}>(`/apps/${encodeURIComponent(appId)}/versions`),
   restoreAppVersion: (appId:string,versionId:string) => request<{app:{id:string;name:string;path:string}}>(`/apps/${encodeURIComponent(appId)}/versions/${encodeURIComponent(versionId)}/restore`,{method:'POST'}),
   createContentPreview: (content:string,mode:'html'|'react') => request<{url:string;expiresAt:number}>('/apps/preview',{method:'POST',body:JSON.stringify({content,mode})}),
+
+  /** 节点：列表、令牌、任务 */
+  listNodes: () => request<{ nodes: NodeInfo[] }>('/nodes'),
+  createNodeEnrollToken: (name: string, labels: string[]) => request<{ token: string; expiresAt: number }>('/nodes/enroll-tokens', { method: 'POST', body: JSON.stringify({ name, labels }) }),
+  removeNode: (id: string) => request<{ ok: boolean }>(`/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listNodeTasks: () => request<{ tasks: NodeTaskInfo[] }>('/nodes/tasks'),
+  getNodeTask: (id: string) => request<{ task: NodeTaskInfo }>(`/nodes/tasks/${encodeURIComponent(id)}`),
+  createNodeTask: (node: string, goal: string) => request<{ task: NodeTaskInfo }>('/nodes/tasks', { method: 'POST', body: JSON.stringify({ node, goal }) }),
+  answerNodeTask: (id: string, answer: string) => request<{ ok: boolean }>(`/nodes/tasks/${encodeURIComponent(id)}/answer`, { method: 'POST', body: JSON.stringify({ answer }) }),
+  cancelNodeTask: (id: string) => request<{ ok: boolean }>(`/nodes/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
 
   /** 本人模型用量：总计、按模型、按天 */
   getModelUsage: (days?: number) =>

@@ -143,6 +143,13 @@ export function useWebSocket() {
         cs.notifyAppChannel(msg.data?.appId ?? '', msg.data?.message);
         break;
 
+      case 'node_online':
+      case 'node_offline':
+      case 'node_task_progress':
+      case 'node_task_updated':
+        window.dispatchEvent(new CustomEvent('x:nodes-changed', { detail: msg }));
+        break;
+
       case 'fs_result':
       case 'shell_result':
         // Handled via callback registration

@@ -12,13 +12,15 @@ export async function openReturnedExpert(messageId:string):Promise<void> {
   useDesktopStore.getState().openApp('chat',{sessionId:run.sessionId});
 }
 
-export function getNotificationTarget(link:string|null|undefined):{appId:'x'|'browser'|'settings'|'chat';meta?:Record<string,unknown>}|null {
+export function getNotificationTarget(link:string|null|undefined):{appId:'x'|'browser'|'settings'|'chat'|'nodes';meta?:Record<string,unknown>}|null {
   if(link==='app:x')return {appId:'x'};
   if(link==='app:browser')return {appId:'browser'};
   const scheduledRun = /^app:scheduled-run:([a-f0-9]{32})$/.exec(link ?? '');
   if (scheduledRun) {
     return {appId:'settings',meta:{scheduledRunId:scheduledRun[1]}};
   }
+  const nodeTask=/^app:node-task:([\w-]{1,64})$/.exec(link??'');
+  if(nodeTask)return {appId:'nodes',meta:{taskId:nodeTask[1]}};
   const match=/^app:chat-session:([\w-]{1,128})$/.exec(link??'');
   return match?{appId:'chat',meta:{sessionId:match[1]}}:null;
 }

@@ -98,6 +98,10 @@ export const APP_LOADERS: Record<BuiltinAppId, AppLoader> = {
     () => import('./DiffApp'),
     (module) => module.DiffApp as ComponentType<AppComponentProps>,
   ),
+  nodes: component(
+    () => import('./NodesApp'),
+    (module) => module.NodesApp as ComponentType<AppComponentProps>,
+  ),
   'system-monitor': component(
     () => import('./SystemMonitorApp'),
     (module) => module.SystemMonitorApp as ComponentType<AppComponentProps>,

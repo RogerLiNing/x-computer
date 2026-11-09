@@ -6,7 +6,7 @@ import { api } from '@/utils/api';
 
 export const DESKTOP_APP_ORDER: AppIdentifier[] = [
   'file-manager', 'terminal', 'browser', 'chat', 'x', 'text-editor', 'settings',
-  'plugin-manager', 'digital-human', 'system-monitor', 'code-editor',
+  'plugin-manager', 'digital-human', 'system-monitor', 'nodes', 'code-editor',
   'spreadsheet', 'email', 'calendar', 'canvas', 'diff',
   'quick-notes', 'pomodoro', 'world-clock', 'bookmarks', 'clipboard-manager', 'habit-tracker', 'password-generator', 'unit-converter', 'calculator', 'color-picker', 'dice-roller',
 ];
