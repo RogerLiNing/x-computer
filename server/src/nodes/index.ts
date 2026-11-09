@@ -6,10 +6,12 @@ import { serverLogger } from '../observability/ServerLogger.js';
 import { NotificationService } from '../services/NotificationService.js';
 import { withModelBudget } from '../subscription/modelBudget.js';
 import type { SubscriptionService } from '../subscription/SubscriptionService.js';
+import type { UserSandboxManager } from '../tooling/UserSandboxManager.js';
 import { broadcastToUser } from '../wsBroadcast.js';
 import { NodeGateway, type ModelProxyRequest, type ModelProxyResult } from './NodeGateway.js';
 import { NodeRegistry } from './NodeRegistry.js';
 import { NodeTaskService, type NodeTask } from './NodeTaskService.js';
+import { syncTaskFiles, type TransferredFile } from './resultSync.js';
 
 export { NodeGateway } from './NodeGateway.js';
 export { NodeRegistry } from './NodeRegistry.js';
@@ -40,11 +42,16 @@ async function callOwnerModel(db: AppDatabase, subscriptionService: Subscription
 
 async function notifyOwner(task: NodeTask, event: 'completed' | 'failed' | 'question'): Promise<void> {
   const title = event === 'completed' ? `节点「${task.nodeName}」完成了任务` : event === 'failed' ? `节点「${task.nodeName}」的任务失败` : `节点「${task.nodeName}」需要你回答`;
-  const body = event === 'question' ? task.question?.question ?? '' : [task.goal.slice(0, 120), (task.result?.content ?? task.result?.error ?? '').slice(0, 1200)].filter(Boolean).join('\n');
+  const synced = task.result?.synced?.length ? `成果已存到：${task.result.synced.map((file) => file.path).join('、')}` : '';
+  const leftBehind = task.result?.syncFailed?.length ? `${task.result.syncFailed.length} 个文件留在节点上（${task.result.syncFailed[0]!.error}）` : '';
+  const body = event === 'question' ? task.question?.question ?? '' : [task.goal.slice(0, 120), (task.result?.content ?? task.result?.error ?? '').slice(0, 1200), synced, leftBehind].filter(Boolean).join('\n');
   await NotificationService.notify({ userId: task.userId, type: event === 'completed' ? 'success' : event === 'failed' ? 'error' : 'warning', title, body, link: `app:node-task:${task.id}` });
 }
 
-export function createNodeRuntime(db: AppDatabase, subscriptionService?: SubscriptionService): NodeRuntime {
+export interface NodeRuntimeDeps { subscriptionService?: SubscriptionService; sandboxes?: Pick<UserSandboxManager, 'getForUser'> }
+
+export function createNodeRuntime(db: AppDatabase, deps: NodeRuntimeDeps = {}): NodeRuntime {
+  const { subscriptionService, sandboxes } = deps;
   const registry = new NodeRegistry(db);
   let tasks: NodeTaskService;
   const gateway = new NodeGateway({
@@ -58,7 +65,11 @@ export function createNodeRuntime(db: AppDatabase, subscriptionService?: Subscri
       onOffline: (node) => { broadcastToUser(node.userId, { type: 'node_offline', data: { id: node.id } }); },
     },
   });
-  tasks = new NodeTaskService({ db, registry, gateway, notify: notifyOwner, broadcast: broadcastToUser });
+  const syncFiles = sandboxes ? (task: Parameters<typeof syncTaskFiles>[1], files: Array<{ path: string; size: number }>) => syncTaskFiles({
+    readFile: (nodeId, filePath) => gateway.request<TransferredFile>(nodeId, { type: 'fs/read', id: `sync-${task.id}-${Math.random().toString(36).slice(2, 8)}`, path: filePath }, 60_000),
+    sandboxFor: async (userId) => (await sandboxes.getForUser(userId)).sandboxFS,
+  }, task, files) : undefined;
+  tasks = new NodeTaskService({ db, registry, gateway, notify: notifyOwner, broadcast: broadcastToUser, syncFiles });
   gateway.start();
   serverLogger.info('nodes', '节点网关已就绪', gateway.path);
   return { registry, gateway, tasks };

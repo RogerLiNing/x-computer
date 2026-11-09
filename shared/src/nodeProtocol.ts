@@ -71,6 +71,10 @@ export interface NodeTaskResult {
   error?: string;
   steps: number;
   modelCalls: number;
+  /** Files X copied into the owner's sandbox after completion (filled by X, not the node). */
+  synced?: Array<{ path: string; size: number }>;
+  /** Files that could not be copied back and remain on the node. */
+  syncFailed?: Array<{ path: string; error: string }>;
 }
 
 // ── Node → X ───────────────────────────────────────────────────

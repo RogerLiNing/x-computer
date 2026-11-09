@@ -6,6 +6,7 @@ import { runAgentTask } from './agentLoop.js';
 import type { NodeConfig } from './config.js';
 import { NodeConnection } from './connection.js';
 import { resolveInWorkspace, runShell } from './localTools.js';
+import { encodeForTransfer } from './transfer.js';
 import { collectMetrics, collectSpecs } from './metrics.js';
 
 interface RunningTask { controller: AbortController; steers: string[]; answers: Map<string, (answer: string) => void> }
@@ -98,7 +99,7 @@ export class NodeAgent {
       if (message.type === 'fs/read') {
         const stat = await fs.stat(target);
         if (stat.size > 2 * 1024 * 1024) throw new Error('文件超过 2MB');
-        this.connection.send({ type: 'fs/result', id: message.id, ok: true, data: { content: await fs.readFile(target, 'utf8') } });
+        this.connection.send({ type: 'fs/result', id: message.id, ok: true, data: encodeForTransfer(await fs.readFile(target)) });
       } else if (message.type === 'fs/write') {
         await fs.mkdir(path.dirname(target), { recursive: true });
         await fs.writeFile(target, message.content, 'utf8');

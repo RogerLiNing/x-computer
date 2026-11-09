@@ -426,7 +426,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
   }
 
   // 节点子智能体：注册端点在用户鉴权之前（节点用一次性令牌换密钥），其余接口在 /api 之下
-  const nodes = createNodeRuntime(db, subscriptionService);
+  const nodes = createNodeRuntime(db, { subscriptionService, sandboxes: userSandboxManager });
   orchestrator.setNodeRuntime(nodes);
   app.use('/api/nodes', createNodeEnrollRouter(nodes));
 

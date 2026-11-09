@@ -4,6 +4,7 @@ import type { AppDatabase } from '../db/database.js';
 import { serverLogger } from '../observability/ServerLogger.js';
 import type { NodeGateway } from './NodeGateway.js';
 import type { NodeRecord, NodeRegistry } from './NodeRegistry.js';
+import type { ResultSyncOutcome, ResultSyncTask } from './resultSync.js';
 
 export type NodeTaskStatus = 'queued' | 'running' | 'waiting_user' | 'completed' | 'failed' | 'cancelled';
 
@@ -31,6 +32,8 @@ export interface NodeTaskServiceOptions {
   notify?: (task: NodeTask, event: 'completed' | 'failed' | 'question') => void | Promise<void>;
   /** Pushes live updates to the owner's open clients. */
   broadcast?: (userId: string, message: { type: string; data?: unknown }) => void;
+  /** Copies a completed task's files from the node into the owner's sandbox. */
+  syncFiles?: (task: ResultSyncTask, files: Array<{ path: string; size: number }>) => Promise<ResultSyncOutcome>;
 }
 
 const MAX_PROGRESS = 200;
@@ -126,10 +129,24 @@ export class NodeTaskService {
     const task = await this.owned(node, result.taskId);
     if (!task || task.status === 'cancelled') return;
     const status: NodeTaskStatus = result.ok ? 'completed' : 'failed';
-    await this.options.db.run('UPDATE x_node_tasks SET status = ?, result_json = ?, question_json = NULL, updated_at = ? WHERE id = ?', [status, JSON.stringify(result), Date.now(), task.id]);
-    const updated = { ...task, status, result };
+    const final = result.ok && result.files?.length ? await this.withSyncedFiles(task, result) : result;
+    await this.options.db.run('UPDATE x_node_tasks SET status = ?, result_json = ?, question_json = NULL, updated_at = ? WHERE id = ?', [status, JSON.stringify(final), Date.now(), task.id]);
+    const updated = { ...task, status, result: final };
     this.options.broadcast?.(task.userId, { type: 'node_task_updated', data: { id: task.id, status } });
     await this.options.notify?.(updated, result.ok ? 'completed' : 'failed');
+  }
+
+  /** Pulls result files into the sandbox; a sync failure is recorded on the result, never fatal. */
+  private async withSyncedFiles(task: NodeTask, result: NodeTaskResult): Promise<NodeTaskResult> {
+    if (!this.options.syncFiles) return result;
+    try {
+      const outcome = await this.options.syncFiles({ id: task.id, userId: task.userId, nodeId: task.nodeId, nodeName: task.nodeName }, result.files ?? []);
+      return { ...result, synced: outcome.synced, ...(outcome.failed.length ? { syncFailed: outcome.failed } : {}) };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      serverLogger.warn('nodes', `回传节点任务 ${task.id} 的文件失败`, message);
+      return { ...result, syncFailed: (result.files ?? []).map((file) => ({ path: file.path, error: message })) };
+    }
   }
 
   async onQuestion(node: NodeRecord, message: { taskId: string; questionId: string; question: string; options?: string[] }): Promise<void> {
