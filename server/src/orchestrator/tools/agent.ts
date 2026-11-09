@@ -128,7 +128,7 @@ async function saveGroups(setConfig: (userId: string, key: string, value: string
 export const createAgentDef: ToolDefinition = {
   name: 'x.create_agent',
   displayName: '创建智能体',
-  description: '创建一个由 X 管理的智能体。你是管理者，智能体是执行者。可指定：name（名称）、system_prompt（该智能体的系统提示词：角色、能力、约束）、tool_names（该智能体可用的工具名列表，如 file.read,file.write,shell.run；空数组表示使用全部工具）、可选 role（角色标签，如写手、审核、数据分析师，便于组队）、goal_template、output_description。可选 llm_provider_id、llm_model_id 指定该智能体执行时使用的大模型（由 llm.* 工具管理）；未指定则使用用户默认模型。创建后可用 x.run_agent 派发任务或加入团队。',
+  description: '创建一个由 X 管理的智能体。你是管理者，智能体是执行者。可指定：name（名称）、system_prompt（该智能体的系统提示词：角色、能力、约束）、tool_names（该智能体可用的工具名列表，如 file.read,file.write,shell.run；空数组表示使用全部工具）、可选 role（角色标签，如写手、审核、数据分析师，便于组队）、goal_template、output_description。可选 llm_provider_id、llm_model_id 指定该智能体执行时使用的大模型（由 llm.* 工具管理）；未指定则使用用户默认模型。可选 node 指定在哪台节点服务器上执行（节点名或标签，见 node.list），这样该智能体的任务就在那台机器上跑、能用它的网络和算力。创建后可用 x.run_agent 派发任务或加入团队。',
   domain: ['chat', 'agent'],
   riskLevel: 'low',
   parameters: [
@@ -140,6 +140,7 @@ export const createAgentDef: ToolDefinition = {
     { name: 'output_description', type: 'string', description: '期望输出内容说明', required: false },
     { name: 'llm_provider_id', type: 'string', description: '可选：该智能体使用的大模型提供商 ID（llm.list_providers 返回的 id）', required: false },
     { name: 'llm_model_id', type: 'string', description: '可选：该智能体使用的大模型 ID（llm.list_models 返回的 id）', required: false },
+    { name: 'node', type: 'string', description: '可选：在哪台节点服务器上执行（节点 id、名称或标签）', required: false },
   ],
   requiredPermissions: [],
 };
@@ -188,7 +189,7 @@ export const dispatchGroupDef:ToolDefinition={name:'x.dispatch_group',displayNam
 export const updateAgentDef: ToolDefinition = {
   name: 'x.update_agent',
   displayName: '更新智能体',
-  description: '更新已创建的智能体。传入 agent_id 及要修改的字段（name、system_prompt、tool_names、role、goal_template、output_description、llm_provider_id、llm_model_id），未传的字段保持不变。',
+  description: '更新已创建的智能体。传入 agent_id 及要修改的字段（name、system_prompt、tool_names、role、goal_template、output_description、llm_provider_id、llm_model_id、node），未传的字段保持不变；node 传空字符串表示改回在 X 内执行。',
   domain: ['chat', 'agent'],
   riskLevel: 'low',
   parameters: [
@@ -201,6 +202,7 @@ export const updateAgentDef: ToolDefinition = {
     { name: 'output_description', type: 'string', description: '新输出说明', required: false },
     { name: 'llm_provider_id', type: 'string', description: '可选：该智能体使用的大模型提供商 ID', required: false },
     { name: 'llm_model_id', type: 'string', description: '可选：该智能体使用的大模型 ID', required: false },
+    { name: 'node', type: 'string', description: '可选：在哪台节点服务器上执行；空字符串取消', required: false },
   ],
   requiredPermissions: [],
 };
@@ -393,6 +395,7 @@ export function createAgentHandlers(ctx: {
     const outputDescription = input.output_description != null ? String(input.output_description).trim() : undefined;
     const llmProviderId = input.llm_provider_id != null ? String(input.llm_provider_id).trim() || undefined : undefined;
     const llmModelId = input.llm_model_id != null ? String(input.llm_model_id).trim() || undefined : undefined;
+    const node = input.node != null ? String(input.node).trim() || undefined : undefined;
     const list = await loadAgents(getConfig, userId);
     const id = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const now = Date.now();
@@ -403,6 +406,7 @@ export function createAgentHandlers(ctx: {
       outputDescription: outputDescription || undefined,
       llmProviderId: llmProviderId || undefined,
       llmModelId: llmModelId || undefined,
+      node,
       createdAt: now, updatedAt: now,
     };
     list.push(agent);
@@ -443,6 +447,7 @@ export function createAgentHandlers(ctx: {
     if (input.output_description != null) cur.outputDescription = String(input.output_description).trim() || undefined;
     if (input.llm_provider_id !== undefined) cur.llmProviderId = String(input.llm_provider_id).trim() || undefined;
     if (input.llm_model_id !== undefined) cur.llmModelId = String(input.llm_model_id).trim() || undefined;
+    if (input.node !== undefined) cur.node = String(input.node).trim() || undefined;
     cur.updatedAt = now;
     await saveAgents(setConfig, userId, list);
     return { ok: true, message: '已更新智能体' };

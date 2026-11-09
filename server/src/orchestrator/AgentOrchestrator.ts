@@ -1,4 +1,5 @@
 import { canConfigureUserLLM } from '../llm/userConfigAccess.js';
+import { runAgentOnNode } from '../nodes/agentProvider.js';
 import { EventEmitter } from 'events';
 import {withModelBudget,currentModelBudgetSignal} from '../subscription/modelBudget.js';
 import type {
@@ -464,7 +465,8 @@ export class AgentOrchestrator extends EventEmitter {
   }
 
   /** 节点子智能体运行时，供 node.* 工具使用 */
-  setNodeRuntime(runtime: import('../nodes/index.js').NodeRuntime): void { this.executor.setNodeRuntime(runtime); }
+  private nodeRuntime?: import('../nodes/index.js').NodeRuntime;
+  setNodeRuntime(runtime: import('../nodes/index.js').NodeRuntime): void { this.nodeRuntime = runtime; this.executor.setNodeRuntime(runtime); }
 
   /** 包安装、启停或移除后重新注册该用户的包工具 */
   reloadPackageToolsForUser(userId: string): Promise<void> {
@@ -857,6 +859,10 @@ export class AgentOrchestrator extends EventEmitter {
     signal?.throwIfAborted();
     const depth=params.delegationDepth??0;
     if(!Number.isInteger(depth)||depth<0||depth>=3)throw new Error('专家转交层级已达到上限，请由主助手重新安排。');
+    if (agentDef.node) {
+      if (!this.nodeRuntime) throw new Error('节点功能未启用，无法在节点上运行该智能体。');
+      return runAgentOnNode(this.nodeRuntime.tasks, { agentDef, goal, userId, signal });
+    }
     if (!this.getLLMConfigForAgent) {
       throw new Error('服务未配置智能体执行能力，无法派发任务。');
     }

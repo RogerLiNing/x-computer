@@ -61,6 +61,17 @@ describe('Agent execution lifecycle', () => {
     await orchestrator.runCustomAgentLoop({agentDef:{id:'expert',name:'专家',systemPrompt:'work',toolNames:child,createdAt:1,updatedAt:1},goal:'complete',userId:'user',allowedToolNames:parent,blockedToolNames:['file.delete'],delegationDepth:1});
     expect(loop).toHaveBeenCalledWith(expect.objectContaining({allowedToolNames:expected,blockedToolNames:['file.delete'],delegationDepth:2,agentId:'expert'}));
   });
+  it('runs an agent that names a node through the node task service instead of the in-process loop',async()=>{
+    const {orchestrator}=createOrchestrator();orchestrator.setGetLLMConfigForAgent(async()=>config);
+    const loop=vi.spyOn(orchestrator,'runChatAgentLoop');
+    const task={id:'t1',userId:'user',nodeId:'n',nodeName:'hk',goal:'g',status:'completed' as const,progress:[],createdAt:1,updatedAt:1,result:{taskId:'t1',ok:true,content:'节点完成',steps:1,modelCalls:1}};
+    const tasks={create:vi.fn(async()=>({...task,status:'running' as const})),get:vi.fn(async()=>task),cancel:vi.fn(async()=>true)};
+    orchestrator.setNodeRuntime({tasks} as never);
+    const out=await orchestrator.runCustomAgentLoop({agentDef:{id:'crawler',name:'爬虫',systemPrompt:'抓网页',toolNames:[],node:'overseas',createdAt:1,updatedAt:1},goal:'抓 3 页',userId:'user'});
+    expect(out.content).toContain('节点完成');
+    expect(tasks.create).toHaveBeenCalledWith('user','overseas','抓 3 页',expect.objectContaining({context:expect.stringContaining('抓网页')}));
+    expect(loop).not.toHaveBeenCalled();
+  });
   it('stops recursive delegation before resolving credentials or starting another expert',async()=>{
     const {orchestrator}=createOrchestrator(),resolve=vi.fn(async()=>config);orchestrator.setGetLLMConfigForAgent(resolve);
     const loop=vi.spyOn(orchestrator,'runChatAgentLoop');

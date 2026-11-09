@@ -701,6 +701,8 @@ export interface AgentDefinition {
   llmProviderId?: string;
   /** 可选：该智能体执行时使用的大模型 ID（由 llm.* 工具管理） */
   llmModelId?: string;
+  /** 可选：在哪台节点服务器上执行（节点 id、名称或标签）。设置后由节点子智能体执行，而不是 X 进程内 */
+  node?: string;
   createdAt: number;
   updatedAt: number;
 }
