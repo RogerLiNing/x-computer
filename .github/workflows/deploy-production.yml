@@ -1,0 +1,34 @@
+name: Deploy production
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build and deploy to frp
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install and build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Deploy to frp
+        env:
+          DEPLOY_HOST: root@220.167.101.123
+          DEPLOY_PATH: /apps/x-computer
+          SSH_PRIVATE_KEY: ${{ secrets.FRP_DEPLOY_SSH_KEY }}
+        run: bash scripts/ci-deploy.sh

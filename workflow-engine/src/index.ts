@@ -28,6 +28,13 @@ app.use('/api', serviceAuth, createRouter({ store, runner }));
 
 startTimerScheduler({ store, runner });
 
-app.listen(PORT, () => {
-  console.log(`[workflow-engine] listening on port ${PORT}`);
-});
+const HOST = process.env.WORKFLOW_ENGINE_HOST;
+if (HOST) {
+  app.listen(PORT, HOST, () => {
+    console.log(`[workflow-engine] listening on ${HOST}:${PORT}`);
+  });
+} else {
+  app.listen(PORT, () => {
+    console.log(`[workflow-engine] listening on port ${PORT}`);
+  });
+}
