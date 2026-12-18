@@ -1160,8 +1160,15 @@ export const api = {
   getWorkspacePath: () =>
     request<{ path: string }>('/fs/workspace-path'),
 
-  createDir: (path: string) =>
-    request('/fs/mkdir', { method: 'POST', body: JSON.stringify({ path }) }),
+  createDir: (path: string, options?: { ttlSeconds?: number }) =>
+    request<{ success: boolean; path: string; ttl?: { ttlSeconds: number; createdAt: string } }>('/fs/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({ path, ...(options?.ttlSeconds != null ? { ttlSeconds: options.ttlSeconds } : {}) }),
+    }),
+
+  /** TTL 安全文件夹预设（进入后到期自动删除） */
+  getTtlPresets: () =>
+    request<{ presets: { seconds: number; label: string }[]; minSeconds: number; maxSeconds: number }>('/fs/ttl-presets'),
 
   deleteFile: (path: string) =>
     request('/fs/delete', { method: 'POST', body: JSON.stringify({ path }) }),

@@ -348,7 +348,8 @@ x-computer/
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | /api/fs?path=... | 列出目录，path 需 URL 编码。返回 `{ path, entries }`，每项含 `name, type, size, modified, created, permissions`（modified/created 为 ISO 字符串精确到秒） |
+| GET | /api/fs?path=... | 列出目录，path 需 URL 编码。返回 `{ path, entries, ttl? }`，每项含 `name, type, size, modified, created, permissions`（modified/created 为 ISO 字符串精确到秒）；TTL 安全文件夹目录项含 `ttlSeconds`，其内文件含 `expiresAt`；若当前目录本身为安全文件夹则附带 `ttl: { ttlSeconds, createdAt }` |
+| GET | /api/fs/ttl-presets | TTL 安全文件夹预设：`{ presets: [{ seconds, label }], minSeconds, maxSeconds }` |
 | GET | /api/fs/read?path=... | 读取文件内容（UTF-8 文本） |
 | GET | /api/fs/read-binary?path=... | 读取二进制文件并原样返回，按扩展名设置 Content-Type（供图片查看器等使用） |
 | GET | /api/fs/download?path=... | 下载文件：读取二进制文件并设置 Content-Disposition 触发浏览器下载 |
@@ -357,7 +358,7 @@ x-computer/
 | POST | /api/fs/write | Body: `{ path, content }` |
 | POST | /api/fs/write-binary | Body: `{ path, contentBase64 }`，写入二进制到沙箱（如图片） |
 | POST | /api/fs/upload | 上传文件：multipart/form-data，字段名 `file`，可选 `path`（目标路径，默认使用文件名）。返回 `{ success, path, fileName, size }` |
-| POST | /api/fs/mkdir | Body: `{ path }` |
+| POST | /api/fs/mkdir | Body: `{ path, ttlSeconds? }`。普通建目录只传 `path`；传入 `ttlSeconds`（60–86400）则创建 TTL 安全文件夹，进入其中的文件到期自动删除 |
 | POST | /api/fs/delete | Body: `{ path }` |
 | POST | /api/fs/rename | Body: `{ oldPath, newPath }` |
 | GET | /api/fs/stat?path=... | 文件/目录元信息 |

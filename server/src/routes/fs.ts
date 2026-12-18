@@ -9,6 +9,7 @@ import { saveOfficeEdit } from '../office/edit.js';
 import { withSpaceFolders } from '../spaces/SpaceAwareFS.js';
 import type { SpaceDb } from '../spaces/SpaceStore.js';
 import { resolveSandboxOwnerId } from '../middleware/sandboxOwner.js';
+import { clampTtlSeconds, getDirTtlInfo, TTL_PRESETS, writeTtlConfig } from '../tooling/ttlFolder.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
 
@@ -51,16 +52,26 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
     }
   });
 
-  /** List directory contents */
+  /** List directory contents（含 TTL 安全文件夹的 ttlSeconds / expiresAt） */
   router.get('/', async (req, res) => {
     try {
       const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
       const dirPath = (req.query.path as string) || '/';
       const entries = await fs.list(dirPath);
-      res.json({ path: dirPath, entries });
+      const ttl = await getDirTtlInfo(fs, dirPath);
+      res.json({ path: dirPath, entries, ...(ttl ? { ttl } : {}) });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
+  });
+
+  /** TTL 预设（前端创建安全文件夹用） */
+  router.get('/ttl-presets', (_req, res) => {
+    res.json({
+      presets: TTL_PRESETS.map((p) => ({ seconds: p.seconds, label: p.label })),
+      minSeconds: 60,
+      maxSeconds: 86400,
+    });
   });
 
   /** 读取二进制文件并按原样返回（用于图片查看等），Content-Type 按扩展名设置 */
@@ -321,13 +332,19 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
     }
   });
 
-  /** Create directory */
+  /** Create directory；可选 ttlSeconds 创建 TTL 安全文件夹（进入的文件到期自动删除） */
   router.post('/mkdir', async (req, res) => {
     try {
       const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
-      const { path: dirPath } = req.body;
+      const { path: dirPath, ttlSeconds } = req.body as { path?: string; ttlSeconds?: unknown };
       if (!dirPath) {
         res.status(400).json({ error: 'Missing path' });
+        return;
+      }
+      if (ttlSeconds !== undefined && ttlSeconds !== null && ttlSeconds !== '') {
+        const sec = clampTtlSeconds(ttlSeconds);
+        const config = await writeTtlConfig(fs, dirPath, sec);
+        res.json({ success: true, path: dirPath, ttl: { ttlSeconds: config.ttlSeconds, createdAt: config.createdAt } });
         return;
       }
       await fs.mkdir(dirPath);

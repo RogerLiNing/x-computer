@@ -22,6 +22,7 @@ import { setModelUsageSink } from './llm/usage.js';
 import { SandboxFS } from './tooling/SandboxFS.js';
 import { SandboxShell } from './tooling/SandboxShell.js';
 import { UserSandboxManager } from './tooling/UserSandboxManager.js';
+import { TtlFolderSweeper } from './tooling/TtlFolderSweeper.js';
 import { UserContainerManager } from './container/UserContainerManager.js';
 import { MemoryService } from './memory/MemoryService.js';
 import { createDatabase, type AsyncDatabase } from './db/database.js';
@@ -387,6 +388,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
     await heartbeatService.start();
   } else {
     serverLogger.info('app', '主动心跳未自动启动', `profile=${plugins.profile}`);
+  }
+
+  // ── TTL 安全文件夹：到期自动删除进入其中的文件 ──
+  const ttlFolderSweeper = new TtlFolderSweeper(userSandboxManager, 15_000, sandboxFS);
+  if (backgroundAutostartEnabled() && process.env.NODE_ENV !== 'test') {
+    ttlFolderSweeper.start();
   }
 
   // ── NotificationService ──────────────────────────────────────────
