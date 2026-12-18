@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { useConfigStore } from '@/store/configStore';
 import { Lock, Fingerprint, ArrowRight } from 'lucide-react';
+import { WallpaperLayer } from '@/brand/WallpaperLayer';
+import { BrandMark } from '@/brand/BrandMark';
 
 export function LockScreen() {
   const { isLocked, unlockScreen } = useConfigStore();
@@ -35,16 +37,10 @@ export function LockScreen() {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[100000] flex items-center justify-center"
-      style={{
-        background:
-          'radial-gradient(ellipse at 50% 30%, rgba(15, 52, 96, 0.8) 0%, transparent 50%), ' +
-          'radial-gradient(ellipse at 70% 70%, rgba(233, 69, 96, 0.1) 0%, transparent 40%), ' +
-          'linear-gradient(135deg, #0a0a1a 0%, #1a1a2e 50%, #0a0a1a 100%)',
-      }}
-    >
-      <div className="flex flex-col items-center gap-8">
+    <div className="fixed inset-0 z-[100000] flex items-center justify-center bg-desktop-bg">
+      <WallpaperLayer />
+      <div className="relative z-10 flex flex-col items-center gap-8">
+        <BrandMark size={56} />
         {/* Time */}
         <div className="text-center">
           <div className="text-7xl font-light text-desktop-text/90 tabular-nums tracking-wider">

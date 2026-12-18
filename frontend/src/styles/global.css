@@ -1,9 +1,8 @@
-/* 字体打包进代码，无需网络请求 */
-@import '@fontsource/inter/300.css';
-@import '@fontsource/inter/400.css';
-@import '@fontsource/inter/500.css';
-@import '@fontsource/inter/600.css';
-@import '@fontsource/inter/700.css';
+/* 字体打包进代码，无需网络请求 — Signal Ink VI uses DM Sans */
+@import '@fontsource/dm-sans/400.css';
+@import '@fontsource/dm-sans/500.css';
+@import '@fontsource/dm-sans/600.css';
+@import '@fontsource/dm-sans/700.css';
 @import '@fontsource/jetbrains-mono/400.css';
 @import '@fontsource/jetbrains-mono/500.css';
 
@@ -23,9 +22,9 @@ html, body, #root {
   min-height: 100dvh;
   height: 100%;
   overflow: hidden;
-  font-family: 'Inter', system-ui, sans-serif;
-  background: #1a1a2e;
-  color: #eaeaea;
+  font-family: 'DM Sans', system-ui, sans-serif;
+  background: #0b1220;
+  color: #ebe8e4;
   /* 安全区域：刘海屏/横屏时留白 */
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   /* 不设 user-select: none，以便聊天/编辑器/文件列表等区域文字可选中复制；仅标题栏/任务栏等用 select-none */
@@ -67,7 +66,7 @@ html, body, #root {
 
 /* Selection */
 ::selection {
-  background: rgba(233, 69, 96, 0.3);
+  background: rgba(232, 69, 106, 0.3);
   color: #fff;
 }
 

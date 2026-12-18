@@ -8,6 +8,7 @@ import { useConfigStore } from '@/store/configStore';
 import { getSystemLogStore, type SystemLogEntry } from '@/store/systemLogStore';
 import { setInstalledFromCloud, getInstalledApps, setMiniAppsFromApi } from '@/appRegistry';
 import { api } from '@/utils/api';
+import { isWallpaperId } from '@/brand/wallpapers';
 
 export type UserConfigMap = Record<string, unknown>;
 
@@ -67,6 +68,9 @@ export function applyUserConfigToStores(c: UserConfigMap): void {
     configStore.setDesktopIconPositionsFromCloud(c.desktop_layout as Record<string, { col: number; row: number }>);
   } else if (Object.keys(configStore.desktopIconPositions).length > 0) {
     api.setUserConfigKey('desktop_layout', configStore.desktopIconPositions).catch(() => {});
+  }
+  if (isWallpaperId(c?.wallpaper_id)) {
+    configStore.setWallpaperIdFromCloud(c.wallpaper_id);
   }
   if (c?.installed_apps != null && Array.isArray(c.installed_apps)) {
     setInstalledFromCloud(c.installed_apps);
