@@ -371,6 +371,8 @@ x-computer/
 | GET / HEAD | /api/fs/download?path=... | 单文件下载。响应含 `Accept-Ranges: bytes`；带 `Range` 时返回 206 + `Content-Range`，支持断点续传 |
 | POST | /api/fs/archive | Body: `{ paths: string[], fileName? }`。将多选文件/文件夹打成 zip，返回 `{ id, fileName, size, entryCount, expiresAt, downloadPath }`（约 1 小时有效） |
 | GET / HEAD | /api/fs/archive/:id | 下载已打包 zip，同样支持 Range 断点续传 |
+| POST | /api/fs/compress | Body: `{ paths: string[], dest?, overwrite? }`。在沙箱内生成 zip 文件，返回 `{ path, size, entryCount }` |
+| POST | /api/fs/extract | Body: `{ archive, dest?, overwrite? }`。解压 .zip 到目标目录，返回 `{ dest, entryCount, skipped }` |
 | POST | /api/fs/mkdir | Body: `{ path, ttlSeconds? }`。普通建目录只传 `path`；传入 `ttlSeconds`（60–86400）则创建 TTL 安全文件夹，进入其中的文件到期自动删除 |
 | POST | /api/fs/delete | Body: `{ path }` |
 | POST | /api/fs/rename | Body: `{ oldPath, newPath }` |

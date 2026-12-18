@@ -1237,6 +1237,20 @@ export const api = {
     });
   },
 
+  /** 沙箱内压缩为 zip */
+  compressPaths: (paths: string[], dest?: string, overwrite?: boolean) =>
+    request<{ success: boolean; path: string; size: number; entryCount: number }>('/fs/compress', {
+      method: 'POST',
+      body: JSON.stringify({ paths, dest, overwrite }),
+    }),
+
+  /** 解压沙箱内的 zip */
+  extractArchive: (archive: string, dest?: string, overwrite?: boolean) =>
+    request<{ success: boolean; dest: string; entryCount: number; skipped: string[] }>('/fs/extract', {
+      method: 'POST',
+      body: JSON.stringify({ archive, dest, overwrite }),
+    }),
+
   /** 上传文件到沙箱：FormData，字段名 file，可选 path（目标路径）。带 X-User-Id 以使用当前用户沙箱。 */
   uploadFile: async (file: File, targetPath?: string) => {
     const formData = new FormData();

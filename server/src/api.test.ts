@@ -704,6 +704,30 @@ describe('API', () => {
     });
   });
 
+  describe('POST /api/fs/compress & extract', () => {
+    it('压缩后再解压可还原文件', async () => {
+      await anonAgent.post('/api/fs/write').send({ path: '/c1.txt', content: 'one' });
+      await anonAgent.post('/api/fs/write').send({ path: '/c2.txt', content: 'two' });
+      const zipRes = await anonAgent
+        .post('/api/fs/compress')
+        .send({ paths: ['/c1.txt', '/c2.txt'], dest: '/pair.zip' });
+      expect(zipRes.status).toBe(200);
+      expect(zipRes.body.path).toBe('/pair.zip');
+      expect(zipRes.body.entryCount).toBe(2);
+
+      const extractRes = await anonAgent
+        .post('/api/fs/extract')
+        .send({ archive: '/pair.zip', dest: '/pair-out' });
+      expect(extractRes.status).toBe(200);
+      expect(extractRes.body.entryCount).toBe(2);
+
+      const a = await anonAgent.get('/api/fs/read').query({ path: '/pair-out/c1.txt' });
+      const b = await anonAgent.get('/api/fs/read').query({ path: '/pair-out/c2.txt' });
+      expect(a.body.content).toBe('one');
+      expect(b.body.content).toBe('two');
+    });
+  });
+
   describe('GET /api/fs/stat', () => {
     it('缺少 path 返回 400', async () => {
       const res = await anonAgent.get('/api/fs/stat');
