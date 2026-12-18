@@ -150,7 +150,9 @@ export function createAdminRouter(db: AsyncDatabase, subscriptionService?: Subsc
         return;
       }
       await db.setConfig(userId, ADMIN_BANNED_KEY, '1');
-      res.json({ success: true, banned: true });
+      const sessions = req.app.locals.sessions as { invalidateUser?: (id: string) => Promise<number> } | undefined;
+      const revoked = sessions?.invalidateUser ? await sessions.invalidateUser(userId) : 0;
+      res.json({ success: true, banned: true, sessionsRevoked: revoked });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '封禁失败';
       res.status(500).json({ error: msg });

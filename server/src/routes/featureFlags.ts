@@ -9,10 +9,13 @@ import {
   getFeatureFlagStats,
   type FeatureFlagDefinition,
 } from '../config/featureFlags.js';
+import type { AsyncDatabase } from '../db/database.js';
+import { createRequireAdmin } from '../middleware/requireAdmin.js';
 import { serverLogger } from '../observability/ServerLogger.js';
 
-export function createFeatureFlagsRouter(): Router {
+export function createFeatureFlagsRouter(db: AsyncDatabase): Router {
   const router = Router();
+  router.use(createRequireAdmin(db));
 
   // GET /api/admin/feature-flags — 获取所有功能状态（含元信息）
   router.get('/', (_req, res) => {

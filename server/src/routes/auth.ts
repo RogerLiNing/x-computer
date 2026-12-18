@@ -14,7 +14,7 @@ import { loadDefaultConfig } from '../config/defaultConfig.js';
 import {passwordResetAvailable} from '../auth/passwordReset.js';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const MIN_PASSWORD_LEN = 6;
+const MIN_PASSWORD_LEN = 8;
 
 export function createAuthRouter(
   db: AppDatabase,

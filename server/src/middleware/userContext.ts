@@ -15,8 +15,17 @@ declare global {
   }
 }
 
-/** 无需 X-User-Id 即可访问的路径（登录/注册/验证码等） */
+/** 无需登录即可访问的路径（登录/注册/验证码等） */
 const AUTH_PUBLIC_PATHS = ['/api/auth/logout', '/api/auth/login', '/api/auth/register', '/api/auth/captcha', '/api/auth/settings', '/api/llm/config', '/api/health'];
+
+function isPublicPath(method: string, fullPath: string): boolean {
+  if (AUTH_PUBLIC_PATHS.includes(fullPath)) return true;
+  if (method === 'GET' && fullPath === '/api/auth/oauth/status') return true;
+  if (method === 'POST' && ['/api/auth/request-password-reset', '/api/auth/reset-password'].includes(fullPath)) return true;
+  // 公开分享链接（token 自带鉴权）
+  if (method === 'GET' && /^\/api\/chat\/shared\/[^/]+$/.test(fullPath)) return true;
+  return false;
+}
 
 export function userContextMiddleware(allowAnonymous = false) {
   return async (req: Request, res: Response, next: NextFunction) => {
@@ -37,7 +46,7 @@ export function userContextMiddleware(allowAnonymous = false) {
         if(claimed && claimed!==session.userId) {res.status(403).json({error:'身份与登录会话不一致'});return;}
         req.userId=session.userId;next();return;
       }
-      if(AUTH_PUBLIC_PATHS.includes(fullPath)||(req.method==='GET'&&fullPath==='/api/auth/oauth/status')||(req.method==='POST'&&['/api/auth/request-password-reset','/api/auth/reset-password'].includes(fullPath))) {req.userId='anonymous';next();return;}
+      if(isPublicPath(req.method, fullPath)) {req.userId='anonymous';next();return;}
       if(req.method==='GET' && /^\/api\/x-apps\/backend\/kv\//.test(fullPath) && typeof req.headers['x-app-read-token']==='string') {req.userId='anonymous';next();return;}
       if(allowAnonymous && !req.headers['x-user-id'] && !req.query.userId) {req.userId='anonymous';next();return;}
       res.status(401).json({error:'请先登录',code:'UNAUTHORIZED'});

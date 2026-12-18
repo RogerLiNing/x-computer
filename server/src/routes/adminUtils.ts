@@ -9,8 +9,17 @@ import type { AuditLogger } from '../observability/AuditLogger.js';
 import type { SandboxFS } from '../tooling/SandboxFS.js';
 import type { UserSandboxManager } from '../tooling/UserSandboxManager.js';
 import type { AppDatabase } from '../db/database.js';
+import { getAdminEmails } from '../config/adminConfig.js';
+import { createRequireAdmin } from '../middleware/requireAdmin.js';
 import { serverLogger } from '../observability/ServerLogger.js';
 import { loadMcpAndRegisterForUser, reloadMcpAndRegister } from '../mcp/loadAndRegister.js';
+
+async function isAdminUser(db: AppDatabase | undefined, userId: string | undefined): Promise<boolean> {
+  if (!db || !userId || userId === 'anonymous') return false;
+  const email = await db.getEmailByUserId(userId);
+  if (!email) return false;
+  return getAdminEmails().includes(email.toLowerCase());
+}
 
 export function createAdminRouter(
   orchestrator: AgentOrchestrator,
@@ -20,6 +29,7 @@ export function createAdminRouter(
   db?: AppDatabase,
 ): Router {
   const router = Router();
+  const requireAdmin = db ? createRequireAdmin(db) : undefined;
 
   // ── Computer Context ─────────────────────────────────────
 
@@ -74,23 +84,38 @@ export function createAdminRouter(
     res.json(all.slice(-limit));
   });
 
-  router.get('/audit/task/:taskId', (req, res) => {
-    res.json(audit.getTimeline(req.params.taskId));
+  router.get('/audit/task/:taskId', async (req, res) => {
+    const taskId = req.params.taskId;
+    const userId = req.userId;
+    const task = orchestrator.getTask(taskId);
+    const ownerId = (task?.metadata as { userId?: string } | undefined)?.userId;
+    const admin = await isAdminUser(db, userId);
+    if (!admin && ownerId !== userId) {
+      res.status(403).json({ error: '无权查看该任务审计', code: 'FORBIDDEN' });
+      return;
+    }
+    res.json(audit.getTimeline(taskId));
   });
 
-  // ── Server Logs ────────────────────────────────────────────
+  // ── Server Logs（仅管理员）────────────────────────────────
 
-  /** 获取后端日志（前端系统日志用） */
-  router.get('/logs', (req, res) => {
-    const limit = parseInt(String(req.query?.limit)) || 200;
-    res.json(serverLogger.getRecent(limit));
-  });
-
-  /** 清空后端日志 */
-  router.delete('/logs', (_req, res) => {
-    serverLogger.clear();
-    res.json({ success: true });
-  });
+  if (requireAdmin) {
+    router.get('/logs', requireAdmin, (req, res) => {
+      const limit = parseInt(String(req.query?.limit)) || 200;
+      res.json(serverLogger.getRecent(limit));
+    });
+    router.delete('/logs', requireAdmin, (_req, res) => {
+      serverLogger.clear();
+      res.json({ success: true });
+    });
+  } else {
+    router.get('/logs', (_req, res) => {
+      res.status(403).json({ error: '需要管理员权限', code: 'FORBIDDEN' });
+    });
+    router.delete('/logs', (_req, res) => {
+      res.status(403).json({ error: '需要管理员权限', code: 'FORBIDDEN' });
+    });
+  }
 
   return router;
 }
