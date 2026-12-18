@@ -37,6 +37,7 @@ export interface ChatRunSnapshot {
   error?: string;
   artifacts: ChatRunArtifact[];
   toolCalls: ToolCallRecord[];
+  plan?: { steps: Array<{ id: string; title: string; status: 'pending' | 'running' | 'done' | 'skipped' }> };
   updatedAt: number;
   canResume: boolean;
   assistantMessageId?: string;

@@ -4,6 +4,7 @@
 
 > **基础设施计划**：多用户支持与云端存储的详细设计见 [INFRASTRUCTURE_MULTIUSER_CLOUD.md](./INFRASTRUCTURE_MULTIUSER_CLOUD.md)。
 > **需求管理**：所有功能需求以表格形式记录在 [REQUIREMENTS.md](./REQUIREMENTS.md)，含状态（待开发/开发中/已完成）与优先级（P0–P3）。提供新需求时会先评估并录入该表，再按优先级开发。
+> **Agent 执行展示**：工具调用默认折叠，只显示探索汇总和最新一步；展开后列出全部。交办会生成计划（`plan.write`），推进时 `plan.update`，快照含 `plan.steps`。
 
 ---
 

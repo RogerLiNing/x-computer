@@ -72,6 +72,8 @@ const BASIC_TOOL_NAMES = new Set([
   'read_recent_assistant_chat',
   'memory_search',
   'x.notify_user',
+  'plan.write',
+  'plan.update',
   'x.record_done',
   'x.schedule_run',
   'x.schedule_reminder',

@@ -22,6 +22,16 @@ import {constants} from 'node:fs';
 import {prepareExpertInputs,type ExpertInputFile} from './ExpertInputStore.js';
 import {withModelBudget,isModelBudgetError,ModelBudgetUnavailableError,currentModelBudgetService} from '../subscription/modelBudget.js';
 import type {SubscriptionService} from '../subscription/SubscriptionService.js';
+import {
+  applyPlanUpdate,
+  applyPlanWrite,
+  markPlanFinished,
+  markPlanRunning,
+  PLAN_PROMPT,
+  PLAN_TOOL_NAMES,
+  seedPlan,
+  type AgentPlan,
+} from './agentPlan.js';
 
 export type ChatRunStatus = 'running' | 'stopping' | 'paused' | 'interrupted' | 'completed' | 'failed' | 'blocked';
 export interface RunArtifact { path: string; name: string; size: number; ownerName?:string }
@@ -42,6 +52,7 @@ export interface ChatRunSnapshot {
   id: string; sessionId: string; userMessageId: string; assistantMessageId: string;
   status: ChatRunStatus; content: string; error?: string; artifacts: RunArtifact[];
   toolCalls: RunTool[]; updatedAt: number; conversationUpdatedAt?:number; canResume: boolean;
+  plan?: AgentPlan;
 }
 export interface RunWorkspace {
   agentId?: string;
@@ -328,7 +339,8 @@ export class ChatRunService {
       assistantMessageId: record.assistantMessageId, status, content: record.content,loadedToolNames:record.loadedToolNames,followup:record.followup,followupRunId:followup?.id,expert:record.expert,expertRuns:expertRuns.length?expertRuns:undefined,inputFiles:record.inputFiles,shellApproval:record.shellApproval,sendApproval:record.sendApproval,userQuestion:record.userQuestion,
       review: !record.channelReplyOnly&&!handoffOnly&&record.status === 'completed' && (review || record.coordination || record.artifacts.length || /写|生成|制作|整理|汇总|报告|方案|分析|交付|任务|帮我/.test(record.userMessage?.content ?? record.messages.at(-1)?.content ?? '')) ? review ?? { status: 'pending' } : review,
       error: record.error, artifacts:record.artifacts.map(file=>!file.ownerName&&owners.has(file.path)?{...file,ownerName:owners.get(file.path)}:file), toolCalls: record.toolCalls, updatedAt: record.updatedAt,conversationUpdatedAt:Math.max(record.updatedAt,...expertRuns.map(child=>this.records.get(child.id)?.parentReceipt?.at??0)),
-      canResume: ['paused', 'interrupted', 'failed', 'blocked'].includes(status) && !record.unknownToolOutcome && !this.active.has(record.id) && record.userQuestion?.status !== 'pending' && !['pending','executing'].includes(this.openApproval(record)?.status ?? '') });
+      canResume: ['paused', 'interrupted', 'failed', 'blocked'].includes(status) && !record.unknownToolOutcome && !this.active.has(record.id) && record.userQuestion?.status !== 'pending' && !['pending','executing'].includes(this.openApproval(record)?.status ?? ''),
+      plan: record.plan });
   }
 
   async get(userId: string, id: string): Promise<ChatRunSnapshot> {
@@ -1009,9 +1021,11 @@ export class ChatRunService {
     if (this.sessionInUse(input.sessionId)) throw new Error('此会话已有正在执行的任务，请先停止或等待完成');
     const now = Date.now();
     const messageId = (role: string) => createHash('sha256').update(`${id}:${role}`).digest('hex').slice(0, 32);
-    let record: RunRecord = { channelReplyOnly:input.channelReplyOnly, gatedSends: typeof this.options.orchestrator.runApprovedSend === 'function', imageInputs:input.imageInputs, scheduledWorkspace:input.scheduledWorkspace, durableDelegation:true,legacyWait:input.legacyWait,followup:input.followup,allowFollowup:input.allowFollowup,returnToParent:input.returnToParent,inputSources:input.inputSources, coordination:input.coordination, expert:input.expert, userId:input.userId, sessionId:input.sessionId, requestId:input.requestId, messages:input.messages, providerId:input.providerId, modelId:input.modelId, systemPrompt:input.systemPrompt, allowedToolNames:input.allowedToolNames, toolLoadingMode:input.toolLoadingMode, initialLoadedToolNames:input.initialLoadedToolNames, blockedToolNames:input.blockedToolNames, requestedTextArtifactPath:input.requestedTextArtifactPath, userMessage:input.userMessage, version: 1, id, userMessageId: messageId('user'), assistantMessageId: messageId('assistant'), accepted: false,
+    const lastUser = input.userMessage?.content ?? [...input.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    const systemPrompt = input.systemPrompt.includes('plan.write') ? input.systemPrompt : `${input.systemPrompt}\n${PLAN_PROMPT}`;
+    let record: RunRecord = { channelReplyOnly:input.channelReplyOnly, gatedSends: typeof this.options.orchestrator.runApprovedSend === 'function', imageInputs:input.imageInputs, scheduledWorkspace:input.scheduledWorkspace, durableDelegation:true,legacyWait:input.legacyWait,followup:input.followup,allowFollowup:input.allowFollowup,returnToParent:input.returnToParent,inputSources:input.inputSources, coordination:input.coordination, expert:input.expert, userId:input.userId, sessionId:input.sessionId, requestId:input.requestId, messages:input.messages, providerId:input.providerId, modelId:input.modelId, systemPrompt, allowedToolNames:input.allowedToolNames, toolLoadingMode:input.toolLoadingMode, initialLoadedToolNames:input.initialLoadedToolNames, blockedToolNames:input.blockedToolNames, requestedTextArtifactPath:input.requestedTextArtifactPath, userMessage:input.userMessage, version: 1, id, userMessageId: messageId('user'), assistantMessageId: messageId('assistant'), accepted: false,
       checkpoint: structuredClone(input.messages), createdAt: now, updatedAt: now, status: 'running',
-      content: '', artifacts: [], toolCalls: [], canResume: false };
+      content: '', artifacts: [], toolCalls: [], canResume: false, plan: seedPlan(lastUser) };
     if(this.ownership){
       if(!await this.ownership.acquire(input.userId,id,input.sessionId))throw new Error('此会话已有正在执行的任务');
       try{
@@ -1417,6 +1431,7 @@ export class ChatRunService {
         }
         await this.verifyArtifacts(record);
         signal.throwIfAborted(); record.status = 'completed'; record.error = undefined;
+        record.plan = markPlanFinished(record.plan);
       }
     } catch (error) {
       if(error instanceof RunOwnershipLostError){console.warn('[ChatRun] execution fenced',record.id,error.message);return;}
@@ -1467,11 +1482,23 @@ export class ChatRunService {
     if (event.type === 'tool_start') {
       if(this.ownership){const owner=await this.ownership.assert(record.id);if(owner.cancelled)this.controllers.get(record.id)?.abort();}
       record.toolCalls.push({ id: event.id, toolName: event.toolName, input: event.input, status: 'running' });
+      if (event.toolName === 'plan.write') {
+        record.plan = applyPlanWrite(event.input) ?? record.plan;
+      } else if (event.toolName === 'plan.update') {
+        record.plan = applyPlanUpdate(record.plan, event.input);
+      } else if (!event.toolName.startsWith('plan.')) {
+        record.plan = markPlanRunning(record.plan);
+      }
     } else if (event.type === 'tool_complete') {
       const tool = record.toolCalls.find((t) => t.id === event.id);
       const settled: RunTool = { id: event.id, toolName: event.toolName, status: event.error ? 'failed' : 'completed',
         output: event.output, error: event.error, duration: event.duration };
       if (tool) Object.assign(tool, settled); else record.toolCalls.push(settled);
+      if (event.toolName === 'plan.write' && !event.error) {
+        record.plan = applyPlanWrite(event.input) ?? applyPlanWrite(event.output as Record<string, unknown> | undefined) ?? record.plan;
+      } else if (event.toolName === 'plan.update' && !event.error) {
+        record.plan = applyPlanUpdate(record.plan, event.input);
+      }
     }
     await this.save(record);
     this.emit(record, event.type, event);

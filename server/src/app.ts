@@ -327,6 +327,26 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
       finally{if(notice){const id=await notice;if(id)await db.markNotificationRead(id,userId).catch(()=>{});if(waitingNotices.get(userId)===notice)waitingNotices.delete(userId);}}
     };
     orchestrator.registerDynamicTool({
+      name:'plan.write',description:'执行前写下或重写本次任务计划。steps 为 3 到 8 步，每步一句可执行目标。开始其他工具前必须先调用。',domain:['chat','coding','agent','office'],riskLevel:'low',requiredPermissions:[],parameters:[
+        {name:'steps',type:'array',required:true,description:'计划步骤，字符串或 {id,title,status}'},
+      ],
+    },async(input)=>{
+      const { applyPlanWrite } = await import('./chat/agentPlan.js');
+      const plan = applyPlanWrite(input);
+      if (!plan) throw new Error('请提供至少一步计划');
+      return { ok: true, steps: plan.steps };
+    });
+    orchestrator.registerDynamicTool({
+      name:'plan.update',description:'更新计划中某一步的状态。完成一步就标为 done，开始下一步标为 running。',domain:['chat','coding','agent','office'],riskLevel:'low',requiredPermissions:[],parameters:[
+        {name:'id',type:'string',required:false,description:'步骤 id，如 s1'},
+        {name:'title',type:'string',required:false,description:'步骤标题，id 未知时可用'},
+        {name:'status',type:'string',required:true,description:'pending / running / done / skipped'},
+      ],
+    },async(input)=>{
+      if (!input.id && !input.title) throw new Error('请提供步骤 id 或 title');
+      return { ok: true, id: input.id ?? null, title: input.title ?? null, status: input.status ?? 'done' };
+    });
+    orchestrator.registerDynamicTool({
       name:'browser.request_upload',description:'申请向当前网页提供用户工作区中的一份文件；必须先观察并指定文件选择框。工具等待用户明确确认，不会自动上传。用户拒绝后不要重复申请，应等待新指示。文件或页面变化必须重新确认。',domain:['agent','office'],riskLevel:'high',requiredPermissions:['browser','fs.read'],parameters:[
         {name:'path',type:'string',required:true,description:'用户工作区内的真实文件相对路径'},
         {name:'target',type:'number',required:true,description:'观察结果里 type=file 的元素 index'},

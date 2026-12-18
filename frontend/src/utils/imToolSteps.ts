@@ -6,6 +6,8 @@ export interface BotToolEvent {
   toolName?: string;
   error?: string;
   duration?: number;
+  input?: object;
+  output?: unknown;
 }
 
 /** 把一次工具事件写进步骤列表。完成事件按 id，对不上时按同名进行中步骤收口。 */
@@ -13,7 +15,7 @@ export function applyBotToolEvent(steps: ToolStep[], ev: BotToolEvent): ToolStep
   if (ev.type === 'tool_start' && ev.toolName) {
     const id = ev.id || `ts-${steps.length}-${ev.toolName}`;
     if (steps.some((s) => s.id === id)) return steps;
-    return [...steps, { id, name: ev.toolName, status: 'running' }];
+    return [...steps, { id, name: ev.toolName, status: 'running', input: ev.input as Record<string, unknown> | undefined }];
   }
   if (ev.type !== 'tool_complete' && ev.type !== 'tool_end' && ev.type !== 'tool_error') return steps;
   const failed = ev.type === 'tool_error' || Boolean(ev.error);

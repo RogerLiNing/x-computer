@@ -36,7 +36,7 @@ import { ChatRunPanel } from './ChatApp/ChatRunPanel';
 import { QuickActions } from './ChatApp/components/QuickActions';
 import type { Message } from './ChatApp/Message';
 import { DEFAULT_MAX_CHAT_ROUNDS, type AgentOption } from './ChatApp/chatConstants';
-import { ToolCallBlock, MarkdownContent, MarkdownWithThink, MultiRenderer, type ToolCallRecord } from '@/components/shared';
+import { ToolCallBlock, MarkdownContent, MarkdownWithThink, MultiRenderer, AgentActivityPanel, type ToolCallRecord } from '@/components/shared';
 
 interface Props {
   windowId: string;
@@ -2691,14 +2691,23 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
                     : 'border-l-2 border-amber-500/30 pl-4 text-gray-200'
               }`}
             >
-              {/* 工具调用列表：可展开查看详情 */}
-              {msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0 && (
-                <details open={showAdvancedTools} className="space-y-1">
-                  <summary className="cursor-pointer py-2 text-sm text-gray-400">看看我是怎么做的</summary>
-                  {msg.toolCalls.map((tc) => (
-                    <ToolCallBlock key={tc.id} tc={tc} onAction={(text) => setInput(text)} />
-                  ))}
-                </details>
+              {/* 工具调用：折叠只看汇总和最新一步，展开看完整列表 */}
+              {msg.role === 'assistant' && ((msg.toolCalls && msg.toolCalls.length > 0) || (isLoading && messages[messages.length - 1]?.id === msg.id)) && (
+                <div className="mb-2">
+                  <AgentActivityPanel
+                    toolCalls={msg.toolCalls}
+                    plan={chatRun.runs.find((run) => run.assistantMessageId === msg.id || run.id === msg.runId)?.plan}
+                    thinking={isLoading && messages[messages.length - 1]?.id === msg.id && !msg.content}
+                  />
+                  {showAdvancedTools && msg.toolCalls && msg.toolCalls.length > 0 && (
+                    <details className="mt-1 space-y-1">
+                      <summary className="cursor-pointer py-1 text-[11px] text-gray-500">查看调用详情</summary>
+                      {msg.toolCalls.map((tc) => (
+                        <ToolCallBlock key={tc.id} tc={tc} onAction={(text) => setInput(text)} />
+                      ))}
+                    </details>
+                  )}
+                </div>
               )}
               {(msg.content || (msg.role === 'assistant' && isLoading && messages[messages.length - 1]?.id === msg.id)) && (
                 <div className={msg.toolCalls?.length ? 'mt-2' : ''}>
