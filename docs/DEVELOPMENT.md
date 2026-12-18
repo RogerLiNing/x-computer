@@ -81,7 +81,8 @@
 | `src/components/desktop/AppWindowFrame.tsx` | 单窗口：标题栏、拖拽、缩放、最小化/最大化、AI 接管按钮 |
 | `src/components/desktop/Taskbar.tsx` | 任务栏：固定应用、运行中窗口、模式切换、通知、时钟 |
 | `src/components/desktop/StatusBar.tsx` | 顶部状态栏：品牌、连接状态、模式、锁屏、时间 |
-| `src/components/desktop/DesktopIcons.tsx` | 桌面图标，双击打开应用 |
+| `src/components/desktop/DesktopIcons.tsx` | 桌面图标，双击打开应用（Signal Ink `AppIcon`） |
+| `src/brand/` | 专属 VI：令牌、墙纸、图标主题、BrandMark、WallpaperLayer（见 VISUAL_IDENTITY.md） |
 | `src/components/desktop/NotificationCenter.tsx` | 通知气泡 |
 | `src/components/desktop/ContextMenu.tsx` | 全局右键菜单 |
 | `src/components/desktop/SearchLauncher.tsx` | Cmd+K 搜索启动器 |

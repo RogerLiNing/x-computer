@@ -2,7 +2,7 @@
 
 本文档以**需求表**形式记录所有功能需求，用于项目化管理和迭代规划。当你提供新需求时，我会先评估、录入本表并标注状态与优先级，再按优先级安排开发；开发过程中更新状态，完成后标记「已完成」。
 
-**最后更新**：2026-03-12（R069 新增：Admin 角色与全局管理，详见 ADMIN_PLAN.md）。
+**最后更新**：2026-12-18（R070 新增：Signal Ink 专属 VI / 桌面图标 / 墙纸）。
 
 ---
 
@@ -106,6 +106,7 @@
 | R067 | 多渠道消息接入（QQ/Telegram/Discord/Slack）：参考 WhatsApp 六层模式（Service + Loop + Signal + Route + Tool + Frontend），统一接入 QQ（qq-official-bot SDK）、Telegram（node-telegram-bot-api）、Discord（discord.js）、Slack（@slack/bolt）；channel_messages 统一消息表；各渠道独立信号触发与去重；消息渠道免节流 | 已完成 | P1 | 2026-03-09 | 2026-03-09 | qqService/Loop、telegramService/Loop、discordService/Loop、slackService/Loop；channel_messages 表；x.send_qq/telegram/discord/slack 工具；信号触发免节流 |
 | R068 | 渠道设置 Tab 化重构：设置侧边栏「通知/邮件」改为「渠道」；内部使用子 Tab 管理 Email、WhatsApp、QQ、Telegram、Discord、Slack 六大渠道配置；各渠道配置独立加载与保存 | 已完成 | P2 | 2026-03-09 | 2026-03-12 | SettingsTab notify→channels；ChannelsSettings 容器 + 子 Tab；qq_config/telegram_config 等加入 EMPTY_OBJECT_KEYS，首次打开免 404；SettingsApp MCP 区 JSX 结构修复 |
 | R069 | Admin 角色与全局管理：新增 admin，用于管理注册用户和全局管理；配置指定 admin 邮箱（admin.emails）；requireAdmin 中间件保护 /api/admin/*；AdminApp 用户列表、封禁/解封、系统概览；R059 管理后台可基于此扩展 | 已完成 | P2 | 2026-03-12 | 2026-03-12 | adminConfig、requireAdmin、admin 路由、AdminApp、adminStore；详见 docs/ADMIN_PLAN.md |
+| R070 | 专属视觉识别（VI）：Signal Ink 色彩/字体体系；每应用独立桌面图标色板与几何字形；五套可切换桌面墙纸；品牌标统一用于状态栏/任务栏/登录/锁屏；设置→通用可选墙纸 | 已完成 | P1 | 2026-12-18 | 2026-12-18 | frontend/src/brand/*；docs/VISUAL_IDENTITY.md；墙纸键 wallpaper_id |
 
 *新需求按上述流程追加；完成或状态变更时更新本表与关联文档。*
 

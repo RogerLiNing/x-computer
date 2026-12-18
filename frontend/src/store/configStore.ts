@@ -1,6 +1,12 @@
 import { create } from 'zustand';
 import type { AppIdentifier, AppFolder } from '@shared/index';
 import { api } from '@/utils/api';
+import {
+  DEFAULT_WALLPAPER_ID,
+  WALLPAPER_STORAGE_KEY,
+  isWallpaperId,
+  type WallpaperId,
+} from '@/brand/wallpapers';
 
 // ── Constants for desktop icon layout ───────────────────────
 
@@ -118,6 +124,12 @@ interface ConfigStore {
   renderMode: RenderMode;
   setRenderMode: (mode: RenderMode) => void;
 
+  // Appearance — Signal Ink wallpaper
+  wallpaperId: WallpaperId;
+  setWallpaperId: (id: WallpaperId) => void;
+  /** 从云端覆盖墙纸（启动时拉取后调用，不写回云端） */
+  setWallpaperIdFromCloud: (id: unknown) => void;
+
   // Taskbar
   taskbarPinned: AppIdentifier[];
 
@@ -173,6 +185,26 @@ export const useConfigStore = create<ConfigStore>((set, _get) => ({
     set({ renderMode: mode });
     try { localStorage.setItem('x-computer-render-mode', mode); } catch { /* ignore */ }
     api.setUserConfigKey('render_mode', mode).catch(() => {});
+  },
+
+  // -- Wallpaper --
+  wallpaperId: (() => {
+    try {
+      const stored = localStorage.getItem(WALLPAPER_STORAGE_KEY);
+      if (isWallpaperId(stored)) return stored;
+    } catch { /* ignore */ }
+    return DEFAULT_WALLPAPER_ID;
+  })(),
+  setWallpaperId: (id) => {
+    if (!isWallpaperId(id)) return;
+    set({ wallpaperId: id });
+    try { localStorage.setItem(WALLPAPER_STORAGE_KEY, id); } catch { /* ignore */ }
+    api.setUserConfigKey('wallpaper_id', id).catch(() => {});
+  },
+  setWallpaperIdFromCloud: (id) => {
+    if (!isWallpaperId(id)) return;
+    set({ wallpaperId: id });
+    try { localStorage.setItem(WALLPAPER_STORAGE_KEY, id); } catch { /* ignore */ }
   },
 
   // -- Taskbar --

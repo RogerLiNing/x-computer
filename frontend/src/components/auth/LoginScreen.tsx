@@ -4,9 +4,11 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { User, Lock, Mail, RefreshCw, ArrowRight, UserPlus, KeyRound, ArrowLeft } from 'lucide-react';
+import { Lock, Mail, RefreshCw, ArrowRight, UserPlus, KeyRound, ArrowLeft } from 'lucide-react';
 import { api } from '@/utils/api';
 import { setUserId } from '@/utils/userId';
+import { WallpaperLayer } from '@/brand/WallpaperLayer';
+import { BrandMark } from '@/brand/BrandMark';
 
 // ── OAuth 图标组件 ──────────────────────────────────────────────────
 
@@ -200,16 +202,9 @@ export function LoginScreen({ onLoggedIn }: { onLoggedIn: () => void }) {
   }, []);
 
   return (
-    <div
-      className="fixed inset-0 z-[100000] flex items-center justify-center"
-      style={{
-        background:
-          'radial-gradient(ellipse at 50% 30%, rgba(15, 52, 96, 0.85) 0%, transparent 50%), ' +
-          'radial-gradient(ellipse at 70% 70%, rgba(233, 69, 96, 0.08) 0%, transparent 40%), ' +
-          'linear-gradient(135deg, #0a0a1a 0%, #1a1a2e 50%, #0a0a1a 100%)',
-      }}
-    >
-      <div className="flex flex-col items-center w-full max-w-md px-6">
+    <div className="fixed inset-0 z-[100000] flex items-center justify-center bg-desktop-bg">
+      <WallpaperLayer />
+      <div className="relative z-10 flex flex-col items-center w-full max-w-md px-6">
         {/* 时间 */}
         <div className="text-center mb-10">
           <div className="text-6xl font-light text-white/95 tabular-nums tracking-wider">
@@ -228,9 +223,12 @@ export function LoginScreen({ onLoggedIn }: { onLoggedIn: () => void }) {
           </div>
         </div>
 
-        {/* 头像占位 */}
-        <div className="w-20 h-20 rounded-full bg-gradient-to-br from-desktop-highlight/80 to-purple-500/80 flex items-center justify-center shadow-2xl mb-6">
-          <User size={36} className="text-white/90" />
+        {/* Brand mark */}
+        <div className="mb-6 flex flex-col items-center gap-3">
+          <BrandMark size={72} />
+          <span className="text-sm tracking-wide text-white/60">
+            <span className="text-desktop-highlight font-semibold">X</span>-Computer
+          </span>
         </div>
 
         {/* 标题 */}

@@ -9,63 +9,14 @@ import { getUserId } from '@/utils/userId';
 import {
   FolderOpen,
   Folder,
-  Terminal,
-  Globe,
-  MessageSquare,
-  Brain,
-  Code,
-  FileText,
-  Mail,
-  Calendar,
-  Table,
-  Settings,
-  Clock,
-  Layout,
-  FileSpreadsheet,
-  Image,
-  Bot,
-  Play,
-  Kanban,
-  CreditCard,
-  Shield,
-  Puzzle,
-  Server,
-  Users,
   Trash2,
   Pencil,
   X,
-  type LucideIcon,
 } from 'lucide-react';
 import type { AppIdentifier, AppManifest } from '@shared/index';
+import { AppIcon } from '@/brand/AppIcon';
 
 const API_BASE = '/api';
-
-const ICON_MAP: Record<string, LucideIcon> = {
-  FolderOpen,
-  Folder,
-  Terminal,
-  Globe,
-  MessageSquare,
-  Brain,
-  Code,
-  FileText,
-  Mail,
-  Calendar,
-  Table,
-  Settings,
-  Clock,
-  Layout,
-  FileSpreadsheet,
-  Image,
-  Bot,
-  Play,
-  Kanban,
-  CreditCard,
-  Shield,
-  Puzzle,
-  Server,
-  Users,
-};
 
 const GRID_COLS = 6;
 const CELL_W = 96;
@@ -569,7 +520,6 @@ export function DesktopIcons() {
         {/* Render root-level apps */}
         {sortedApps.map((app) => {
           const pos = getPosition(app.id);
-          const Icon = ICON_MAP[app.icon] ?? FileText;
           const isMiniApp = app.source === 'miniapp';
           const miniAppIconUrl = isMiniApp
             ? `${API_BASE}/apps/sandbox/${encodeURIComponent(getUserId())}/apps/${app.id}/icon.png`
@@ -587,32 +537,15 @@ export function DesktopIcons() {
               onDragEnd={handleDragEnd}
             >
               <div className="flex flex-col items-center cursor-pointer select-none group" onDoubleClick={() => openApp(app.id)}>
-                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-desktop-accent to-desktop-highlight/60 flex items-center justify-center shadow-lg group-hover:scale-105 transition-transform relative overflow-hidden">
-                  {isMiniApp && miniAppIconUrl ? (
-                    <>
-                      <img
-                        src={miniAppIconUrl}
-                        alt=""
-                        className="w-full h-full object-contain rounded-2xl"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none';
-                          const fallback = e.currentTarget.nextElementSibling as HTMLElement | null;
-                          if (fallback) fallback.style.display = 'flex';
-                        }}
-                      />
-                      <div
-                        className="absolute inset-0 flex items-center justify-center"
-                        style={{ display: 'none' }}
-                        aria-hidden
-                      >
-                        <Layout size={24} className="text-white" />
-                      </div>
-                    </>
-                  ) : (
-                    <Icon size={28} className="text-white drop-shadow-lg" />
-                  )}
+                <div className="relative group-hover:scale-105 transition-transform duration-200">
+                  <AppIcon
+                    appId={String(app.id)}
+                    iconName={app.icon}
+                    size="xl"
+                    imageUrl={isMiniApp ? miniAppIconUrl : undefined}
+                  />
                   {app.availability === 'demo' && (
-                    <span className="absolute -top-0.5 -right-0.5 px-1 py-0.5 rounded text-[9px] bg-white/20 text-white/90 backdrop-blur-sm">演示</span>
+                    <span className="absolute -top-0.5 -right-0.5 px-1 py-0.5 rounded text-[9px] bg-black/50 text-white/90 backdrop-blur-sm">演示</span>
                   )}
                 </div>
                 <span className="mt-1 text-[11px] text-white drop-shadow-lg group-hover:text-desktop-text text-center leading-tight line-clamp-2 max-w-[72px] px-1 py-0.5 rounded hover:bg-white/20">
@@ -685,7 +618,6 @@ export function DesktopIcons() {
                   }}
                 >
                   {expandedFolderApps.map((app) => {
-                    const Icon = ICON_MAP[app.icon] ?? FileText;
                     const isMiniApp = app.source === 'miniapp';
                     const miniAppIconUrl = isMiniApp
                       ? `${API_BASE}/apps/sandbox/${encodeURIComponent(getUserId())}/apps/${app.id}/icon.png`
@@ -693,23 +625,15 @@ export function DesktopIcons() {
                     return (
                       <div key={app.id} className="flex flex-col items-center group">
                         <button
-                          className="w-14 h-14 rounded-xl bg-gradient-to-br from-desktop-accent/80 to-desktop-highlight/40 flex items-center justify-center shadow-md hover:scale-105 transition-transform relative"
+                          className="relative hover:scale-105 transition-transform"
                           onDoubleClick={() => openApp(app.id)}
                         >
-                          {isMiniApp && miniAppIconUrl ? (
-                            <>
-                              <img
-                                src={miniAppIconUrl}
-                                alt=""
-                                className="w-full h-full object-contain rounded-xl"
-                                onError={(e) => {
-                                  e.currentTarget.style.display = 'none';
-                                }}
-                              />
-                            </>
-                          ) : (
-                            <Icon size={22} className="text-white" />
-                          )}
+                          <AppIcon
+                            appId={String(app.id)}
+                            iconName={app.icon}
+                            size="lg"
+                            imageUrl={isMiniApp ? miniAppIconUrl : undefined}
+                          />
                           {/* Remove button */}
                           <button
                             className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-500/80 text-white opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity hover:bg-red-500"

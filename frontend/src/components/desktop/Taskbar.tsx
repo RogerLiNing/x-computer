@@ -6,19 +6,10 @@ import { useConnectionStore } from '@/store/connectionStore';
 import { getAppTitle, getApp, isAppEnabled } from '@/appRegistry';
 import { useAppRegistryRevision } from '@/hooks/useAppRegistry';
 import { getUserId } from '@/utils/userId';
-import {
-  FolderOpen, Terminal, Globe, MessageSquare, Brain, Code,
-  FileText, Mail, Settings, Clock, Bot, Zap, Shield,
-  Bell, Table, Calendar, Search, Layout, FileSpreadsheet, Image,
-Play, CreditCard, Puzzle,
-} from 'lucide-react';
+import { Bell, Search } from 'lucide-react';
 import type { AppIdentifier } from '@shared/index';
-
-const ICON_BY_NAME: Record<string, React.ElementType> = {
-  FolderOpen, Terminal, Globe, MessageSquare, Brain, Code,
-  FileText, Mail, Settings, Clock, Table, Calendar, Layout,
-  FileSpreadsheet, Image, Bot, Play, CreditCard, Shield, Puzzle,
-};
+import { AppIcon } from '@/brand/AppIcon';
+import { BrandMark } from '@/brand/BrandMark';
 
 const API_BASE = '/api';
 
@@ -42,13 +33,13 @@ export function Taskbar() {
 
   return (
     <div className="h-12 sm:h-[52px] bg-desktop-taskbar/95 backdrop-blur-xl border-t border-white/5 flex items-center px-2 sm:px-3 gap-0.5 sm:gap-1 z-50 relative select-none safe-area-pb">
-      {/* Start / AI button */}
+      {/* Start / AI button — brand mark */}
       <button
-        className="min-w-[44px] min-h-[44px] w-10 h-10 rounded-xl bg-gradient-to-br from-desktop-highlight to-desktop-highlight/60 flex items-center justify-center hover:brightness-110 active:brightness-95 transition-all shadow-lg mr-0.5 sm:mr-1 touch-manipulation"
+        className="min-w-[44px] min-h-[44px] w-10 h-10 rounded-xl flex items-center justify-center hover:brightness-110 active:brightness-95 transition-all mr-0.5 sm:mr-1 touch-manipulation"
         title="AI 助手"
         onClick={() => openApp('chat')}
       >
-        <Bot size={20} className="text-white" />
+        <BrandMark size={36} />
       </button>
 
       {/* Search button */}
@@ -67,7 +58,6 @@ export function Taskbar() {
         {taskbarPinned.map((appId) => {
           if (!isAppEnabled(appId)) return null;
           const app = getApp(appId);
-          const Icon = app ? (ICON_BY_NAME[app.icon] ?? FileText) : FileText;
           const title = getAppTitle(appId);
           const openWindows = (Array.isArray(windows) ? windows : []).filter((w) => w.appId === appId);
           const hasOpen = openWindows.length > 0;
@@ -98,29 +88,13 @@ export function Taskbar() {
                 }
               }}
             >
-              {isMiniApp && miniAppIconUrl ? (
-                <>
-                  <img
-                    src={miniAppIconUrl}
-                    alt=""
-                    className="w-5 h-5 object-contain"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                      const fallback = e.currentTarget.nextElementSibling as HTMLElement | null;
-                      if (fallback) fallback.style.display = 'flex';
-                    }}
-                  />
-                  <div
-                    className="absolute inset-0 flex items-center justify-center"
-                    style={{ display: 'none' }}
-                    aria-hidden
-                  >
-                    <Icon size={18} className={isActive ? 'text-white' : 'text-desktop-muted'} />
-                  </div>
-                </>
-              ) : (
-                <Icon size={18} className={isActive ? 'text-white' : 'text-desktop-muted'} />
-              )}
+              <AppIcon
+                appId={String(appId)}
+                iconName={app?.icon}
+                size="sm"
+                imageUrl={isMiniApp ? miniAppIconUrl : undefined}
+                className={!isActive ? 'opacity-90' : ''}
+              />
               {hasOpen && (
                 <div
                   className={`absolute bottom-0.5 rounded-full transition-all ${
