@@ -312,6 +312,7 @@ export class SqliteAppDatabase {
 
       CREATE TABLE IF NOT EXISTS servers (
         id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
         name TEXT NOT NULL,
         host TEXT NOT NULL,
         port INTEGER NOT NULL DEFAULT 22,
@@ -327,6 +328,7 @@ export class SqliteAppDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_servers_created_at ON servers(created_at);
       CREATE INDEX IF NOT EXISTS idx_servers_host ON servers(host);
+      CREATE INDEX IF NOT EXISTS idx_servers_user ON servers(user_id);
 
       CREATE TABLE IF NOT EXISTS whatsapp_messages (
         id TEXT PRIMARY KEY,
@@ -421,6 +423,16 @@ export class SqliteAppDatabase {
       if (!cols.some((c) => c.name === 'bookmarked')) {
         this.db.exec('ALTER TABLE chat_messages ADD COLUMN bookmarked INTEGER DEFAULT 0');
       }
+    } catch {
+      /* 忽略 */
+    }
+    // 兼容旧库：servers 多租户隔离（user_id）
+    try {
+      const serverCols = this.db.prepare('PRAGMA table_info(servers)').all() as { name: string }[];
+      if (!serverCols.some((c) => c.name === 'user_id')) {
+        this.db.exec(`ALTER TABLE servers ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`);
+      }
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_servers_user ON servers(user_id)');
     } catch {
       /* 忽略 */
     }

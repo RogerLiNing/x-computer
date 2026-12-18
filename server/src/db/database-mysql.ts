@@ -273,6 +273,7 @@ export class MysqlDatabase {
 
     await this._run(`CREATE TABLE IF NOT EXISTS servers (
       id VARCHAR(64) PRIMARY KEY,
+      user_id VARCHAR(128) NOT NULL,
       name VARCHAR(255) NOT NULL,
       host VARCHAR(255) NOT NULL,
       port INT NOT NULL DEFAULT 22,
@@ -286,8 +287,10 @@ export class MysqlDatabase {
       created_at BIGINT NOT NULL,
       updated_at BIGINT NOT NULL
     )`, [], true);
+    await this.ensureColumn('servers', 'user_id', "ALTER TABLE servers ADD COLUMN user_id VARCHAR(128) NOT NULL DEFAULT ''", true);
     await this.ensureIndex('servers', 'idx_servers_created_at', 'CREATE INDEX idx_servers_created_at ON servers(created_at)', true);
     await this.ensureIndex('servers', 'idx_servers_host', 'CREATE INDEX idx_servers_host ON servers(host)', true);
+    await this.ensureIndex('servers', 'idx_servers_user', 'CREATE INDEX idx_servers_user ON servers(user_id)', true);
 
     await this._run(`CREATE TABLE IF NOT EXISTS whatsapp_messages (
       id VARCHAR(64) PRIMARY KEY,

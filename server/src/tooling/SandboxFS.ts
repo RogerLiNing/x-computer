@@ -120,6 +120,11 @@ export class SandboxFS {
     }
   }
 
+  /** Public sandbox path resolution for callers that need an absolute host path. */
+  async resolvePath(userPath: string): Promise<string> {
+    return this.resolve(userPath);
+  }
+
   async list(dirPath: string): Promise<FSEntry[]> {
     const resolved = await this.resolve(dirPath);
     const entries = await fs.readdir(resolved, { withFileTypes: true });

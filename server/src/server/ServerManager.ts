@@ -1,14 +1,16 @@
 /**
  * 远程服务器管理
- * 让 X 可以连接和管理远程服务器
+ * 让 X 可以连接和管理远程服务器（按 userId 多租户隔离）
  */
 
 import { Client, ConnectConfig } from 'ssh2';
 import { serverLogger } from '../observability/ServerLogger.js';
 import type { AsyncDatabase } from '../db/database.js';
+import { decryptCredential, encryptCredential } from './credentialsCrypto.js';
 
 export interface ServerConfig {
   id: string;
+  userId: string;
   name: string;
   host: string;
   port: number;
@@ -23,6 +25,8 @@ export interface ServerConfig {
   updatedAt: number;
 }
 
+export type ServerPublicView = Omit<ServerConfig, 'password' | 'privateKey' | 'passphrase'>;
+
 export interface CommandResult {
   command: string;
   stdout: string;
@@ -33,9 +37,59 @@ export interface CommandResult {
 
 export interface ServerConnection {
   serverId: string;
+  userId: string;
   client: Client;
   connected: boolean;
   connectedAt: number;
+}
+
+type ServerRow = {
+  id: string;
+  user_id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  auth_type: string;
+  password?: string | null;
+  private_key?: string | null;
+  passphrase?: string | null;
+  description?: string | null;
+  tags?: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+function requireUserId(userId: string | undefined | null): string {
+  const id = typeof userId === 'string' ? userId.trim() : '';
+  if (!id || id === 'anonymous') {
+    throw new Error('需要登录用户才能管理远程服务器');
+  }
+  return id;
+}
+
+function mapRow(row: ServerRow, decryptSecrets = true): ServerConfig {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    name: row.name,
+    host: row.host,
+    port: row.port,
+    username: row.username,
+    authType: row.auth_type as 'password' | 'privateKey',
+    password: decryptSecrets ? decryptCredential(row.password) : undefined,
+    privateKey: decryptSecrets ? decryptCredential(row.private_key) : undefined,
+    passphrase: decryptSecrets ? decryptCredential(row.passphrase) : undefined,
+    description: row.description ?? undefined,
+    tags: row.tags ? JSON.parse(row.tags) : [],
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function toPublicServer(server: ServerConfig): ServerPublicView {
+  const { password: _p, privateKey: _k, passphrase: _ph, ...publicView } = server;
+  return publicView;
 }
 
 /**
@@ -49,147 +103,173 @@ export class ServerManager {
     this.db = db;
   }
 
+  private connectionKey(userId: string, serverId: string): string {
+    return `${userId}::${serverId}`;
+  }
+
   /**
-   * 添加服务器配置
+   * 添加服务器配置（必须归属 userId）
    */
-  async addServer(config: Omit<ServerConfig, 'id' | 'createdAt' | 'updatedAt'>): Promise<ServerConfig> {
+  async addServer(
+    userId: string,
+    config: Omit<ServerConfig, 'id' | 'userId' | 'createdAt' | 'updatedAt'>,
+  ): Promise<ServerConfig> {
+    const ownerId = requireUserId(userId);
     const id = `srv_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
     const now = Date.now();
 
     const serverConfig: ServerConfig = {
       id,
+      userId: ownerId,
       ...config,
       createdAt: now,
       updatedAt: now,
     };
 
     await this.db.run(
-      `INSERT INTO servers (id, name, host, port, username, auth_type, password, private_key, passphrase, description, tags, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO servers (id, user_id, name, host, port, username, auth_type, password, private_key, passphrase, description, tags, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         serverConfig.id,
+        serverConfig.userId,
         serverConfig.name,
         serverConfig.host,
         serverConfig.port,
         serverConfig.username,
         serverConfig.authType,
-        serverConfig.password || null,
-        serverConfig.privateKey || null,
-        serverConfig.passphrase || null,
+        encryptCredential(serverConfig.password),
+        encryptCredential(serverConfig.privateKey),
+        encryptCredential(serverConfig.passphrase),
         serverConfig.description || null,
         serverConfig.tags ? JSON.stringify(serverConfig.tags) : null,
         serverConfig.createdAt,
         serverConfig.updatedAt,
-      ]
+      ],
     );
 
-    serverLogger.info('server-manager', `服务器已添加: ${serverConfig.name} (${serverConfig.host})`);
+    serverLogger.info('server-manager', `服务器已添加: ${serverConfig.name} (${serverConfig.host}) user=${ownerId}`);
     return serverConfig;
   }
 
   /**
-   * 列出所有服务器
+   * 列出当前用户的服务器（强制 WHERE user_id=?）
    */
-  async listServers(userId?: string): Promise<ServerConfig[]> {
-    const rows = await this.db.query<{
-      id: string; name: string; host: string; port: number; username: string; auth_type: string;
-      password?: string; private_key?: string; passphrase?: string; description?: string; tags?: string;
-      created_at: number; updated_at: number;
-    }>(`SELECT * FROM servers ORDER BY created_at DESC`);
-
-    return rows.map(row => ({
-      id: row.id,
-      name: row.name,
-      host: row.host,
-      port: row.port,
-      username: row.username,
-      authType: row.auth_type as 'password' | 'privateKey',
-      password: row.password,
-      privateKey: row.private_key,
-      passphrase: row.passphrase,
-      description: row.description,
-      tags: row.tags ? JSON.parse(row.tags) : [],
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    }));
+  async listServers(userId: string): Promise<ServerConfig[]> {
+    const ownerId = requireUserId(userId);
+    const rows = await this.db.query<ServerRow>(
+      `SELECT * FROM servers WHERE user_id = ? ORDER BY created_at DESC`,
+      [ownerId],
+    );
+    return rows.map((row) => mapRow(row, true));
   }
 
   /**
-   * 获取服务器配置
+   * 获取服务器配置（校验归属）
    */
-  async getServer(serverId: string): Promise<ServerConfig | null> {
-    const row = await this.db.queryOne<{
-      id: string; name: string; host: string; port: number; username: string; auth_type: string;
-      password?: string; private_key?: string; passphrase?: string; description?: string; tags?: string;
-      created_at: number; updated_at: number;
-    }>(`SELECT * FROM servers WHERE id = ?`, [serverId]);
-
+  async getServer(serverId: string, userId: string): Promise<ServerConfig | null> {
+    const ownerId = requireUserId(userId);
+    const row = await this.db.queryOne<ServerRow>(
+      `SELECT * FROM servers WHERE id = ? AND user_id = ?`,
+      [serverId, ownerId],
+    );
     if (!row) return null;
+    return mapRow(row, true);
+  }
 
-    return {
-      id: row.id,
-      name: row.name,
-      host: row.host,
-      port: row.port,
-      username: row.username,
-      authType: row.auth_type as 'password' | 'privateKey',
-      password: row.password,
-      privateKey: row.private_key,
-      passphrase: row.passphrase,
-      description: row.description,
-      tags: row.tags ? JSON.parse(row.tags) : [],
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    };
+  private async requireOwnedServer(serverId: string, userId: string): Promise<ServerConfig> {
+    const server = await this.getServer(serverId, userId);
+    if (!server) {
+      throw new Error(`服务器不存在或无权访问: ${serverId}`);
+    }
+    return server;
   }
 
   /**
-   * 更新服务器配置
+   * 更新服务器配置（校验归属）
    */
-  async updateServer(serverId: string, updates: Partial<Omit<ServerConfig, 'id' | 'createdAt' | 'updatedAt'>>): Promise<void> {
+  async updateServer(
+    serverId: string,
+    userId: string,
+    updates: Partial<Omit<ServerConfig, 'id' | 'userId' | 'createdAt' | 'updatedAt'>>,
+  ): Promise<void> {
+    await this.requireOwnedServer(serverId, userId);
     const now = Date.now();
     const fields: string[] = [];
     const values: (string | number | null)[] = [];
 
-    if (updates.name !== undefined) { fields.push('name = ?'); values.push(updates.name); }
-    if (updates.host !== undefined) { fields.push('host = ?'); values.push(updates.host); }
-    if (updates.port !== undefined) { fields.push('port = ?'); values.push(updates.port); }
-    if (updates.username !== undefined) { fields.push('username = ?'); values.push(updates.username); }
-    if (updates.authType !== undefined) { fields.push('auth_type = ?'); values.push(updates.authType); }
-    if (updates.password !== undefined) { fields.push('password = ?'); values.push(updates.password); }
-    if (updates.privateKey !== undefined) { fields.push('private_key = ?'); values.push(updates.privateKey); }
-    if (updates.passphrase !== undefined) { fields.push('passphrase = ?'); values.push(updates.passphrase); }
-    if (updates.description !== undefined) { fields.push('description = ?'); values.push(updates.description); }
-    if (updates.tags !== undefined) { fields.push('tags = ?'); values.push(JSON.stringify(updates.tags)); }
+    if (updates.name !== undefined) {
+      fields.push('name = ?');
+      values.push(updates.name);
+    }
+    if (updates.host !== undefined) {
+      fields.push('host = ?');
+      values.push(updates.host);
+    }
+    if (updates.port !== undefined) {
+      fields.push('port = ?');
+      values.push(updates.port);
+    }
+    if (updates.username !== undefined) {
+      fields.push('username = ?');
+      values.push(updates.username);
+    }
+    if (updates.authType !== undefined) {
+      fields.push('auth_type = ?');
+      values.push(updates.authType);
+    }
+    if (updates.password !== undefined) {
+      fields.push('password = ?');
+      values.push(encryptCredential(updates.password));
+    }
+    if (updates.privateKey !== undefined) {
+      fields.push('private_key = ?');
+      values.push(encryptCredential(updates.privateKey));
+    }
+    if (updates.passphrase !== undefined) {
+      fields.push('passphrase = ?');
+      values.push(encryptCredential(updates.passphrase));
+    }
+    if (updates.description !== undefined) {
+      fields.push('description = ?');
+      values.push(updates.description);
+    }
+    if (updates.tags !== undefined) {
+      fields.push('tags = ?');
+      values.push(JSON.stringify(updates.tags));
+    }
+
+    if (fields.length === 0) return;
 
     fields.push('updated_at = ?');
-    values.push(now, serverId);
+    values.push(now, serverId, requireUserId(userId));
 
-    await this.db.run(`UPDATE servers SET ${fields.join(', ')} WHERE id = ?`, values);
+    await this.db.run(`UPDATE servers SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, values);
     serverLogger.info('server-manager', `服务器已更新: ${serverId}`);
   }
 
   /**
-   * 删除服务器配置
+   * 删除服务器配置（校验归属）
    */
-  async removeServer(serverId: string): Promise<void> {
-    await this.disconnect(serverId);
-    await this.db.run(`DELETE FROM servers WHERE id = ?`, [serverId]);
+  async removeServer(serverId: string, userId: string): Promise<void> {
+    await this.requireOwnedServer(serverId, userId);
+    await this.disconnect(serverId, userId);
+    await this.db.run(`DELETE FROM servers WHERE id = ? AND user_id = ?`, [
+      serverId,
+      requireUserId(userId),
+    ]);
     serverLogger.info('server-manager', `服务器已删除: ${serverId}`);
   }
 
   /**
-   * 连接到服务器
+   * 连接到服务器（校验归属）
    */
-  async connect(serverId: string): Promise<void> {
-    const config = await this.getServer(serverId);
-    if (!config) {
-      throw new Error(`服务器不存在: ${serverId}`);
-    }
+  async connect(serverId: string, userId: string): Promise<void> {
+    const ownerId = requireUserId(userId);
+    const config = await this.requireOwnedServer(serverId, ownerId);
+    const key = this.connectionKey(ownerId, serverId);
 
-    // 如果已连接，先断开
-    if (this.connections.has(serverId)) {
-      await this.disconnect(serverId);
+    if (this.connections.has(key)) {
+      await this.disconnect(serverId, ownerId);
     }
 
     return new Promise((resolve, reject) => {
@@ -215,8 +295,9 @@ export class ServerManager {
       }
 
       client.on('ready', () => {
-        this.connections.set(serverId, {
+        this.connections.set(key, {
           serverId,
+          userId: ownerId,
           client,
           connected: true,
           connectedAt: Date.now(),
@@ -232,7 +313,7 @@ export class ServerManager {
       });
 
       client.on('close', () => {
-        this.connections.delete(serverId);
+        this.connections.delete(key);
         serverLogger.info('server-manager', `连接已关闭: ${config.name}`);
       });
 
@@ -241,27 +322,37 @@ export class ServerManager {
   }
 
   /**
-   * 断开服务器连接
+   * 断开服务器连接（校验归属）
    */
-  async disconnect(serverId: string): Promise<void> {
-    const connection = this.connections.get(serverId);
+  async disconnect(serverId: string, userId: string): Promise<void> {
+    const ownerId = requireUserId(userId);
+    await this.requireOwnedServer(serverId, ownerId);
+    const key = this.connectionKey(ownerId, serverId);
+    const connection = this.connections.get(key);
     if (connection) {
       connection.client.end();
-      this.connections.delete(serverId);
+      this.connections.delete(key);
       serverLogger.info('server-manager', `已断开连接: ${serverId}`);
     }
   }
 
   /**
-   * 执行命令
+   * 执行命令（校验归属）
    */
-  async executeCommand(serverId: string, command: string, timeoutMs: number = 30000): Promise<CommandResult> {
-    let connection = this.connections.get(serverId);
+  async executeCommand(
+    serverId: string,
+    userId: string,
+    command: string,
+    timeoutMs: number = 30000,
+  ): Promise<CommandResult> {
+    const ownerId = requireUserId(userId);
+    await this.requireOwnedServer(serverId, ownerId);
+    const key = this.connectionKey(ownerId, serverId);
+    let connection = this.connections.get(key);
 
-    // 如果未连接，先连接
     if (!connection || !connection.connected) {
-      await this.connect(serverId);
-      connection = this.connections.get(serverId);
+      await this.connect(serverId, ownerId);
+      connection = this.connections.get(key);
     }
 
     if (!connection) {
@@ -308,13 +399,17 @@ export class ServerManager {
             duration,
           };
 
-          serverLogger.debug('server-manager', `命令执行完成: ${command}`, JSON.stringify({
-            serverId,
-            exitCode,
-            duration,
-            stdoutLength: stdout.length,
-            stderrLength: stderr.length,
-          }));
+          serverLogger.debug(
+            'server-manager',
+            `命令执行完成: ${command}`,
+            JSON.stringify({
+              serverId,
+              exitCode,
+              duration,
+              stdoutLength: stdout.length,
+              stderrLength: stderr.length,
+            }),
+          );
 
           resolve(result);
         });
@@ -328,14 +423,22 @@ export class ServerManager {
   }
 
   /**
-   * 上传文件
+   * 上传文件（校验归属；localPath 须为已沙箱解析的绝对路径）
    */
-  async uploadFile(serverId: string, localPath: string, remotePath: string): Promise<void> {
-    let connection = this.connections.get(serverId);
+  async uploadFile(
+    serverId: string,
+    userId: string,
+    localPath: string,
+    remotePath: string,
+  ): Promise<void> {
+    const ownerId = requireUserId(userId);
+    await this.requireOwnedServer(serverId, ownerId);
+    const key = this.connectionKey(ownerId, serverId);
+    let connection = this.connections.get(key);
 
     if (!connection || !connection.connected) {
-      await this.connect(serverId);
-      connection = this.connections.get(serverId);
+      await this.connect(serverId, ownerId);
+      connection = this.connections.get(key);
     }
 
     if (!connection) {
@@ -362,14 +465,22 @@ export class ServerManager {
   }
 
   /**
-   * 下载文件
+   * 下载文件（校验归属；localPath 须为已沙箱解析的绝对路径）
    */
-  async downloadFile(serverId: string, remotePath: string, localPath: string): Promise<void> {
-    let connection = this.connections.get(serverId);
+  async downloadFile(
+    serverId: string,
+    userId: string,
+    remotePath: string,
+    localPath: string,
+  ): Promise<void> {
+    const ownerId = requireUserId(userId);
+    await this.requireOwnedServer(serverId, ownerId);
+    const key = this.connectionKey(ownerId, serverId);
+    let connection = this.connections.get(key);
 
     if (!connection || !connection.connected) {
-      await this.connect(serverId);
-      connection = this.connections.get(serverId);
+      await this.connect(serverId, ownerId);
+      connection = this.connections.get(key);
     }
 
     if (!connection) {
@@ -398,9 +509,10 @@ export class ServerManager {
   /**
    * 列出所有连接
    */
-  listConnections(): Array<{ serverId: string; connected: boolean; connectedAt: number }> {
-    return Array.from(this.connections.values()).map(conn => ({
+  listConnections(): Array<{ serverId: string; userId: string; connected: boolean; connectedAt: number }> {
+    return Array.from(this.connections.values()).map((conn) => ({
       serverId: conn.serverId,
+      userId: conn.userId,
       connected: conn.connected,
       connectedAt: conn.connectedAt,
     }));
@@ -410,22 +522,29 @@ export class ServerManager {
    * 断开所有连接
    */
   async disconnectAll(): Promise<void> {
-    const serverIds = Array.from(this.connections.keys());
-    for (const serverId of serverIds) {
-      await this.disconnect(serverId);
+    const keys = Array.from(this.connections.keys());
+    for (const key of keys) {
+      const conn = this.connections.get(key);
+      if (conn) {
+        conn.client.end();
+        this.connections.delete(key);
+      }
     }
-    serverLogger.info('server-manager', `所有连接已断开 (${serverIds.length} 个)`);
+    serverLogger.info('server-manager', `所有连接已断开 (${keys.length} 个)`);
   }
 
   /**
-   * 测试服务器连接
+   * 测试服务器连接（校验归属）
    */
-  async testConnection(serverId: string): Promise<{ success: boolean; message: string; duration: number }> {
+  async testConnection(
+    serverId: string,
+    userId: string,
+  ): Promise<{ success: boolean; message: string; duration: number }> {
     const startTime = Date.now();
 
     try {
-      await this.connect(serverId);
-      const result = await this.executeCommand(serverId, 'echo "connection test"', 5000);
+      await this.connect(serverId, userId);
+      const result = await this.executeCommand(serverId, userId, 'echo "connection test"', 5000);
       const duration = Date.now() - startTime;
 
       if (result.exitCode === 0 && result.stdout.includes('connection test')) {
@@ -466,4 +585,9 @@ export function getServerManager(): ServerManager {
     throw new Error('ServerManager not initialized');
   }
   return globalServerManager;
+}
+
+/** Test helper: replace or clear the singleton. */
+export function setServerManagerForTests(manager: ServerManager | null): void {
+  globalServerManager = manager;
 }

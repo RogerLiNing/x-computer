@@ -1,10 +1,18 @@
 /**
- * 远程服务器管理工具
+ * 远程服务器管理工具（所有操作绑定 ctx.userId；localPath 经沙箱 resolve）
  */
 
 import type { ToolDefinition } from '@x-computer/shared';
 import type { ToolExecutorDeps, ToolHandler } from '../types.js';
-import { getServerManager } from '../../../server/ServerManager.js';
+import { getServerManager, toPublicServer } from '../../../server/ServerManager.js';
+
+function requireToolUserId(ctx: unknown): string {
+  const userId = (ctx as { userId?: string } | undefined)?.userId;
+  if (!userId || userId === 'anonymous') {
+    throw new Error('需要登录用户才能使用远程服务器工具');
+  }
+  return userId;
+}
 
 /**
  * 添加服务器
@@ -38,6 +46,7 @@ export const serverAddDefinition: ToolDefinition = {
 
 export function createServerAddHandler(deps: ToolExecutorDeps): ToolHandler {
   return async (input, ctx) => {
+    const userId = requireToolUserId(ctx);
     const name = String(input.name ?? '').trim();
     const host = String(input.host ?? '').trim();
     const port = Number(input.port) || 22;
@@ -66,7 +75,7 @@ export function createServerAddHandler(deps: ToolExecutorDeps): ToolHandler {
 
     try {
       const manager = getServerManager();
-      const server = await manager.addServer({
+      const server = await manager.addServer(userId, {
         name,
         host,
         port,
@@ -79,13 +88,14 @@ export function createServerAddHandler(deps: ToolExecutorDeps): ToolHandler {
         tags,
       });
 
+      const publicView = toPublicServer(server);
       return {
-        serverId: server.id,
-        name: server.name,
-        host: server.host,
-        port: server.port,
-        username: server.username,
-        message: `服务器已添加: ${server.name} (${server.host})`,
+        serverId: publicView.id,
+        name: publicView.name,
+        host: publicView.host,
+        port: publicView.port,
+        username: publicView.username,
+        message: `服务器已添加: ${publicView.name} (${publicView.host})`,
       };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -100,7 +110,7 @@ export function createServerAddHandler(deps: ToolExecutorDeps): ToolHandler {
 export const serverListDefinition: ToolDefinition = {
   name: 'server.list',
   displayName: '列出服务器',
-  description: '列出所有已配置的远程服务器。',
+  description: '列出当前用户已配置的远程服务器（不含凭证）。',
   domain: ['agent'],
   riskLevel: 'low',
   parameters: [],
@@ -109,23 +119,27 @@ export const serverListDefinition: ToolDefinition = {
 
 export function createServerListHandler(deps: ToolExecutorDeps): ToolHandler {
   return async (input, ctx) => {
+    const userId = requireToolUserId(ctx);
     try {
       const manager = getServerManager();
-      const servers = await manager.listServers();
+      const servers = await manager.listServers(userId);
 
       return {
         count: servers.length,
-        servers: servers.map((s: { id: string; name: string; host: string; port: number; username: string; authType: string; description?: string; tags?: string[]; createdAt: number }) => ({
-          serverId: s.id,
-          name: s.name,
-          host: s.host,
-          port: s.port,
-          username: s.username,
-          authType: s.authType,
-          description: s.description,
-          tags: s.tags,
-          createdAt: new Date(s.createdAt).toISOString(),
-        })),
+        servers: servers.map((s) => {
+          const pub = toPublicServer(s);
+          return {
+            serverId: pub.id,
+            name: pub.name,
+            host: pub.host,
+            port: pub.port,
+            username: pub.username,
+            authType: pub.authType,
+            description: pub.description,
+            tags: pub.tags,
+            createdAt: new Date(pub.createdAt).toISOString(),
+          };
+        }),
       };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -143,22 +157,21 @@ export const serverConnectDefinition: ToolDefinition = {
   description: '连接到远程服务器。连接后可使用 server.exec 执行命令。',
   domain: ['agent'],
   riskLevel: 'high',
-  parameters: [
-    { name: 'serverId', type: 'string', description: '服务器 ID', required: true },
-  ],
+  parameters: [{ name: 'serverId', type: 'string', description: '服务器 ID', required: true }],
   requiredPermissions: ['server'],
 };
 
 export function createServerConnectHandler(deps: ToolExecutorDeps): ToolHandler {
   return async (input, ctx) => {
+    const userId = requireToolUserId(ctx);
     const serverId = String(input.serverId ?? '').trim();
     if (!serverId) throw new Error('server.connect: serverId is required');
 
     try {
       const manager = getServerManager();
-      await manager.connect(serverId);
+      await manager.connect(serverId, userId);
 
-      const server = await manager.getServer(serverId);
+      const server = await manager.getServer(serverId, userId);
 
       return {
         serverId,
@@ -197,6 +210,7 @@ export const serverExecDefinition: ToolDefinition = {
 
 export function createServerExecHandler(deps: ToolExecutorDeps): ToolHandler {
   return async (input, ctx) => {
+    const userId = requireToolUserId(ctx);
     const serverId = String(input.serverId ?? '').trim();
     const command = String(input.command ?? '').trim();
 
@@ -207,7 +221,7 @@ export function createServerExecHandler(deps: ToolExecutorDeps): ToolHandler {
 
     try {
       const manager = getServerManager();
-      const result = await manager.executeCommand(serverId, command, timeout);
+      const result = await manager.executeCommand(serverId, userId, command, timeout);
 
       return {
         command: result.command,
@@ -233,20 +247,19 @@ export const serverDisconnectDefinition: ToolDefinition = {
   description: '断开与远程服务器的连接。',
   domain: ['agent'],
   riskLevel: 'low',
-  parameters: [
-    { name: 'serverId', type: 'string', description: '服务器 ID', required: true },
-  ],
+  parameters: [{ name: 'serverId', type: 'string', description: '服务器 ID', required: true }],
   requiredPermissions: ['server'],
 };
 
 export function createServerDisconnectHandler(deps: ToolExecutorDeps): ToolHandler {
   return async (input, ctx) => {
+    const userId = requireToolUserId(ctx);
     const serverId = String(input.serverId ?? '').trim();
     if (!serverId) throw new Error('server.disconnect: serverId is required');
 
     try {
       const manager = getServerManager();
-      await manager.disconnect(serverId);
+      await manager.disconnect(serverId, userId);
 
       return {
         serverId,
@@ -265,12 +278,12 @@ export function createServerDisconnectHandler(deps: ToolExecutorDeps): ToolHandl
 export const serverUploadDefinition: ToolDefinition = {
   name: 'server.upload',
   displayName: '上传文件',
-  description: '通过 SFTP 上传文件到远程服务器。',
+  description: '通过 SFTP 上传用户沙箱内的文件到远程服务器。localPath 必须在用户工作区内。',
   domain: ['agent'],
   riskLevel: 'high',
   parameters: [
     { name: 'serverId', type: 'string', description: '服务器 ID', required: true },
-    { name: 'localPath', type: 'string', description: '本地文件路径', required: true },
+    { name: 'localPath', type: 'string', description: '本地文件路径（用户沙箱内）', required: true },
     { name: 'remotePath', type: 'string', description: '远程文件路径', required: true },
   ],
   requiredPermissions: ['server'],
@@ -278,6 +291,7 @@ export const serverUploadDefinition: ToolDefinition = {
 
 export function createServerUploadHandler(deps: ToolExecutorDeps): ToolHandler {
   return async (input, ctx) => {
+    const userId = requireToolUserId(ctx);
     const serverId = String(input.serverId ?? '').trim();
     const localPath = String(input.localPath ?? '').trim();
     const remotePath = String(input.remotePath ?? '').trim();
@@ -287,8 +301,12 @@ export function createServerUploadHandler(deps: ToolExecutorDeps): ToolHandler {
     if (!remotePath) throw new Error('server.upload: remotePath is required');
 
     try {
+      const sandbox = await deps.resolveFS(ctx);
+      if (!sandbox) throw new Error('用户工作区不可用');
+      const resolvedLocal = await sandbox.resolvePath(localPath);
+
       const manager = getServerManager();
-      await manager.uploadFile(serverId, localPath, remotePath);
+      await manager.uploadFile(serverId, userId, resolvedLocal, remotePath);
 
       return {
         serverId,
@@ -309,19 +327,20 @@ export function createServerUploadHandler(deps: ToolExecutorDeps): ToolHandler {
 export const serverDownloadDefinition: ToolDefinition = {
   name: 'server.download',
   displayName: '下载文件',
-  description: '通过 SFTP 从远程服务器下载文件。',
+  description: '通过 SFTP 从远程服务器下载文件到用户沙箱。localPath 必须在用户工作区内。',
   domain: ['agent'],
   riskLevel: 'high',
   parameters: [
     { name: 'serverId', type: 'string', description: '服务器 ID', required: true },
     { name: 'remotePath', type: 'string', description: '远程文件路径', required: true },
-    { name: 'localPath', type: 'string', description: '本地文件路径', required: true },
+    { name: 'localPath', type: 'string', description: '本地文件路径（用户沙箱内）', required: true },
   ],
   requiredPermissions: ['server'],
 };
 
 export function createServerDownloadHandler(deps: ToolExecutorDeps): ToolHandler {
   return async (input, ctx) => {
+    const userId = requireToolUserId(ctx);
     const serverId = String(input.serverId ?? '').trim();
     const remotePath = String(input.remotePath ?? '').trim();
     const localPath = String(input.localPath ?? '').trim();
@@ -331,8 +350,12 @@ export function createServerDownloadHandler(deps: ToolExecutorDeps): ToolHandler
     if (!localPath) throw new Error('server.download: localPath is required');
 
     try {
+      const sandbox = await deps.resolveFS(ctx);
+      if (!sandbox) throw new Error('用户工作区不可用');
+      const resolvedLocal = await sandbox.resolvePath(localPath);
+
       const manager = getServerManager();
-      await manager.downloadFile(serverId, remotePath, localPath);
+      await manager.downloadFile(serverId, userId, remotePath, resolvedLocal);
 
       return {
         serverId,
@@ -356,20 +379,19 @@ export const serverRemoveDefinition: ToolDefinition = {
   description: '删除服务器配置。会先断开连接，然后删除配置。',
   domain: ['agent'],
   riskLevel: 'high',
-  parameters: [
-    { name: 'serverId', type: 'string', description: '服务器 ID', required: true },
-  ],
+  parameters: [{ name: 'serverId', type: 'string', description: '服务器 ID', required: true }],
   requiredPermissions: ['server'],
 };
 
 export function createServerRemoveHandler(deps: ToolExecutorDeps): ToolHandler {
   return async (input, ctx) => {
+    const userId = requireToolUserId(ctx);
     const serverId = String(input.serverId ?? '').trim();
     if (!serverId) throw new Error('server.remove: serverId is required');
 
     try {
       const manager = getServerManager();
-      await manager.removeServer(serverId);
+      await manager.removeServer(serverId, userId);
 
       return {
         serverId,
@@ -391,20 +413,19 @@ export const serverTestDefinition: ToolDefinition = {
   description: '测试与远程服务器的连接。',
   domain: ['agent'],
   riskLevel: 'low',
-  parameters: [
-    { name: 'serverId', type: 'string', description: '服务器 ID', required: true },
-  ],
+  parameters: [{ name: 'serverId', type: 'string', description: '服务器 ID', required: true }],
   requiredPermissions: ['server'],
 };
 
 export function createServerTestHandler(deps: ToolExecutorDeps): ToolHandler {
   return async (input, ctx) => {
+    const userId = requireToolUserId(ctx);
     const serverId = String(input.serverId ?? '').trim();
     if (!serverId) throw new Error('server.test: serverId is required');
 
     try {
       const manager = getServerManager();
-      const result = await manager.testConnection(serverId);
+      const result = await manager.testConnection(serverId, userId);
 
       return {
         serverId,
