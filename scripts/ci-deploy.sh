@@ -52,7 +52,9 @@ if [[ -n "${GITHUB_REPOSITORY:-}" && -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]]; the
   if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
     gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "production build" --notes "滚动生产构建包，由部署流程覆盖。" --prerelease
   fi
-  gh release upload "$RELEASE_TAG" "$TARBALL#$ASSET_NAME" --repo "$GITHUB_REPOSITORY" --clobber
+  cp "$TARBALL" "/tmp/$ASSET_NAME"
+  gh release upload "$RELEASE_TAG" "/tmp/$ASSET_NAME" --repo "$GITHUB_REPOSITORY" --clobber
+  rm -f "/tmp/$ASSET_NAME"
   ASSET_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${ASSET_NAME}"
 fi
 
