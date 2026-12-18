@@ -1,0 +1,15 @@
+{
+  "container": {
+    "enabled": true,
+    "cpuLimit": 0.5,
+    "memoryLimit": "256m",
+    "pidsLimit": 100,
+    "networkMode": "none"
+  },
+  "auth": {
+    "allowAnonymous": false
+  },
+  "database": {
+    "type": "mysql"
+  }
+}

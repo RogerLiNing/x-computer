@@ -351,7 +351,6 @@ x-computer/
 | GET | /api/fs?path=... | 列出目录，path 需 URL 编码。返回 `{ path, entries }`，每项含 `name, type, size, modified, created, permissions`（modified/created 为 ISO 字符串精确到秒） |
 | GET | /api/fs/read?path=... | 读取文件内容（UTF-8 文本） |
 | GET | /api/fs/read-binary?path=... | 读取二进制文件并原样返回，按扩展名设置 Content-Type（供图片查看器等使用） |
-| GET | /api/fs/download?path=... | 下载文件：读取二进制文件并设置 Content-Disposition 触发浏览器下载 |
 | GET | /api/fs/read-office?path=... | 读取办公文档：docx 返回 `{ type, path, text }`，xlsx 返回 `{ type, path, sheets }`，pptx 返回 `{ type, unsupported, message }` |
 | POST | /api/fs/write-office | Body: `{ path, type: 'docx'|'xlsx', content }`。docx 为 `{ text, title? }`，xlsx 为 `{ sheets: [{ name, rows }] }` |
 | POST | /api/fs/write | Body: `{ path, content }` |

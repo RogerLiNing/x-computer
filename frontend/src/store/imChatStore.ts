@@ -61,6 +61,7 @@ interface ImChatStore {
   messagesByBot: Record<string, ChatBubble[]>;
   loadedBots: Record<string, boolean>;
   streamingByBot: Record<string, BotStreamStatus>;
+  flashingByBot: Record<string, boolean>;
 
   openTab: (tab: ImChatTab) => void;
   setActiveBot: (botId: string) => void;
@@ -71,6 +72,17 @@ interface ImChatStore {
   markBotLoaded: (botId: string) => void;
   setBotStreaming: (botId: string, status: Partial<BotStreamStatus>) => void;
   incrementTabUnreadIfInactive: (botId: string) => void;
+  incrementTabUnread: (botId: string) => void;
+  clearTabUnread: (botId: string) => void;
+  markBotFlash: (botId: string) => void;
+  clearBotFlash: (botId: string) => void;
+}
+
+function withoutFlash(flashingByBot: Record<string, boolean>, botId: string): Record<string, boolean> {
+  if (!flashingByBot[botId]) return flashingByBot;
+  const next = { ...flashingByBot };
+  delete next[botId];
+  return next;
 }
 
 export const useImChatStore = create<ImChatStore>((set, get) => ({
@@ -79,6 +91,7 @@ export const useImChatStore = create<ImChatStore>((set, get) => ({
   messagesByBot: {},
   loadedBots: {},
   streamingByBot: {},
+  flashingByBot: {},
 
   openTab: (tab) =>
     set((s) => {
@@ -90,13 +103,14 @@ export const useImChatStore = create<ImChatStore>((set, get) => ({
               : t,
           )
         : [{ ...tab, unreadCount: 0, lastTime: tab.lastTime ?? Date.now() }, ...s.tabs];
-      return { tabs: nextTabs, activeBotId: tab.botId };
+      return { tabs: nextTabs, activeBotId: tab.botId, flashingByBot: withoutFlash(s.flashingByBot, tab.botId) };
     }),
 
   setActiveBot: (botId) =>
     set((s) => ({
       activeBotId: botId,
       tabs: s.tabs.map((t) => (t.botId === botId ? { ...t, unreadCount: 0 } : t)),
+      flashingByBot: withoutFlash(s.flashingByBot, botId),
     })),
 
   closeTab: (botId) => {
@@ -109,7 +123,11 @@ export const useImChatStore = create<ImChatStore>((set, get) => ({
     if (cur.activeBotId === botId) {
       nextActive = nextTabs[idx]?.botId ?? nextTabs[idx - 1]?.botId ?? null;
     }
-    set({ tabs: nextTabs, activeBotId: nextActive });
+    set({
+      tabs: nextTabs,
+      activeBotId: nextActive,
+      flashingByBot: withoutFlash(cur.flashingByBot, botId),
+    });
     return nextTabs.length;
   },
 
@@ -139,6 +157,19 @@ export const useImChatStore = create<ImChatStore>((set, get) => ({
       };
     }),
 
+  incrementTabUnread: (botId) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.botId === botId ? { ...t, unreadCount: (t.unreadCount ?? 0) + 1 } : t,
+      ),
+    })),
+
+  clearTabUnread: (botId) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.botId === botId ? { ...t, unreadCount: 0 } : t)),
+      flashingByBot: withoutFlash(s.flashingByBot, botId),
+    })),
+
   incrementTabUnreadIfInactive: (botId) =>
     set((s) => {
       if (s.activeBotId === botId) return s;
@@ -146,6 +177,13 @@ export const useImChatStore = create<ImChatStore>((set, get) => ({
         tabs: s.tabs.map((t) =>
           t.botId === botId ? { ...t, unreadCount: (t.unreadCount ?? 0) + 1 } : t,
         ),
+        flashingByBot: { ...s.flashingByBot, [botId]: true },
       };
     }),
+
+  markBotFlash: (botId) =>
+    set((s) => (s.flashingByBot[botId] ? s : { flashingByBot: { ...s.flashingByBot, [botId]: true } })),
+
+  clearBotFlash: (botId) =>
+    set((s) => ({ flashingByBot: withoutFlash(s.flashingByBot, botId) })),
 }));

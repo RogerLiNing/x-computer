@@ -3,6 +3,7 @@ import { api } from '@/utils/api';
 import { useDesktopStore } from '@/store/desktopStore';
 import { useConnectionStore } from '@/store/connectionStore';
 import { useImChatStore } from '@/store/imChatStore';
+import { acknowledgeOpenedBot, isViewingBotChat } from '@/utils/imBotAttention';
 import {
   Bot,
   ChevronDown,
@@ -145,6 +146,8 @@ export function IMApp() {
   const personalOutreachToasts = useConnectionStore((s) => s.personalOutreachToasts);
   const xProactiveMessages = useConnectionStore((s) => s.xProactiveMessages);
   const streamingByBot = useImChatStore((s) => s.streamingByBot);
+  const flashingByBot = useImChatStore((s) => s.flashingByBot);
+  const chatTabs = useImChatStore((s) => s.tabs);
 
   const [navTab, setNavTab] = useState<NavTab>('messages');
   const [agents, setAgents] = useState<AgentRecord[]>([]);
@@ -243,7 +246,7 @@ export function IMApp() {
   useEffect(() => {
     const onOutreach = (e: Event) => {
       const detail = (e as CustomEvent<{ title?: string; content?: string; createdAt?: number }>).detail;
-      setPersonalUnread((n) => n + 1);
+      if (!isViewingBotChat('builtin-personal')) setPersonalUnread((n) => n + 1);
       setPersonalLastTime(detail?.createdAt || Date.now());
       if (detail?.title || detail?.content) {
         setPersonalPreview(detail.title || String(detail.content).slice(0, 40));
@@ -251,17 +254,33 @@ export function IMApp() {
     };
     const onQQMsg = (e: Event) => {
       const detail = (e as CustomEvent<{ fromId?: string; text?: string; timestamp?: number }>).detail;
-      if (detail?.fromId && detail.fromId !== 'self') {
+      if (detail?.fromId && detail.fromId !== 'self' && !isViewingBotChat('channel-qq')) {
         setQqUnread((n) => n + 1);
       }
       if (detail?.text) setQqPreview(detail.text.slice(0, 40));
       setQqLastTime(detail?.timestamp || Date.now());
     };
+    const onRead = (e: Event) => {
+      const botId = (e as CustomEvent<{ botId?: string }>).detail?.botId;
+      if (botId === 'builtin-personal') {
+        setPersonalUnread(0);
+        const toasts = useConnectionStore.getState().personalOutreachToasts;
+        for (const toast of toasts) useConnectionStore.getState().dismissPersonalOutreach(toast.id);
+      }
+      if (botId === 'channel-qq') setQqUnread(0);
+      if (botId === 'builtin-x') {
+        for (const msg of useConnectionStore.getState().xProactiveMessages) {
+          if (!msg.read) useConnectionStore.getState().markXProactiveRead(msg.id);
+        }
+      }
+    };
     window.addEventListener('x:personal-agent-outreach', onOutreach);
     window.addEventListener('x:qq-channel-message', onQQMsg);
+    window.addEventListener('x:im-conversation-read', onRead);
     return () => {
       window.removeEventListener('x:personal-agent-outreach', onOutreach);
       window.removeEventListener('x:qq-channel-message', onQQMsg);
+      window.removeEventListener('x:im-conversation-read', onRead);
     };
   }, []);
 
@@ -304,7 +323,7 @@ export function IMApp() {
         scene: 'normal_chat',
         isBotBadge: true,
         online: true,
-        unreadCount: personalUnread + personalOutreachToasts.length,
+        unreadCount: personalUnread,
         lastTime: latestToast?.createdAt || personalLastTime,
       },
       {
@@ -322,27 +341,33 @@ export function IMApp() {
       },
     ];
 
-    const custom: BuddyItem[] = agents.map((a) => ({
-      id: a.id,
-      name: a.name,
-      avatar: a.avatar || '🤖',
-      role: a.role || 'Bot 好友',
-      signature: a.signature || a.role || a.systemPrompt.slice(0, 36),
-      defaultGroupId: 'grp-friends',
-      scene: 'normal_chat',
-      isBotBadge: true,
-      online: true,
-      agentId: a.id,
-      node: a.node,
-      lastTime: a.updatedAt,
-      systemPrompt: a.systemPrompt,
-      toolNames: a.toolNames,
-      greeting: a.greeting,
-    }));
+    const custom: BuddyItem[] = agents.map((a) => {
+      const tab = chatTabs.find((t) => t.botId === a.id);
+      return {
+        id: a.id,
+        name: a.name,
+        avatar: a.avatar || '🤖',
+        role: a.role || 'Bot 好友',
+        signature: tab?.lastPreview || a.signature || a.role || a.systemPrompt.slice(0, 36),
+        defaultGroupId: 'grp-friends',
+        scene: 'normal_chat',
+        isBotBadge: true,
+        online: true,
+        agentId: a.id,
+        node: a.node,
+        unreadCount: tab?.unreadCount,
+        lastTime: tab?.lastTime ?? a.updatedAt,
+        lastPreview: tab?.lastPreview,
+        systemPrompt: a.systemPrompt,
+        toolNames: a.toolNames,
+        greeting: a.greeting,
+      };
+    });
 
     return [...core, ...custom];
   }, [
     agents,
+    chatTabs,
     personalLastTime,
     personalOutreachToasts,
     personalPreview,
@@ -380,6 +405,7 @@ export function IMApp() {
   }, [buddies, groups]);
 
   const openBuddyChat = (buddy: BuddyItem) => {
+    acknowledgeOpenedBot(buddy.id);
     if (buddy.id === 'builtin-personal') setPersonalUnread(0);
     if (buddy.id === 'channel-qq') setQqUnread(0);
     useImChatStore.getState().openTab({
@@ -835,7 +861,13 @@ export function IMApp() {
                         className="w-full flex items-center gap-2.5 px-2 py-2 rounded-lg hover:bg-white/[0.06] active:bg-white/[0.09] transition-colors text-left"
                       >
                         <div className="relative shrink-0">
-                          <div className="w-10 h-10 rounded-full bg-[#2a2a2e] border border-white/[0.06] flex items-center justify-center text-lg">
+                          <div
+                            data-im-avatar={b.id}
+                            data-flashing={flashingByBot[b.id] ? 'true' : undefined}
+                            className={`w-10 h-10 rounded-full bg-[#2a2a2e] border border-white/[0.06] flex items-center justify-center text-lg ${
+                              flashingByBot[b.id] ? 'im-avatar-flash' : ''
+                            }`}
+                          >
                             {b.avatar}
                           </div>
                           <span
@@ -1044,7 +1076,13 @@ export function IMApp() {
                               className="relative flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer group/item"
                             >
                               <div className="relative shrink-0">
-                                <div className="w-8 h-8 rounded-full bg-[#2a2a2e] border border-white/[0.06] flex items-center justify-center text-base">
+                                <div
+                                  data-im-avatar={b.id}
+                                  data-flashing={flashingByBot[b.id] ? 'true' : undefined}
+                                  className={`w-8 h-8 rounded-full bg-[#2a2a2e] border border-white/[0.06] flex items-center justify-center text-base ${
+                                    flashingByBot[b.id] ? 'im-avatar-flash' : ''
+                                  }`}
+                                >
                                   {b.avatar}
                                 </div>
                                 <span

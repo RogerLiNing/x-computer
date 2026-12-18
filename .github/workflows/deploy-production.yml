@@ -1,0 +1,47 @@
+name: Deploy production
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Build and deploy on frp
+    runs-on: [self-hosted, frp]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install and build
+        run: |
+          node -v
+          npm ci
+          npm run build
+
+      - name: Pack and restart
+        run: |
+          set -euo pipefail
+          PATHS=()
+          for path in server shared frontend workflow-engine node-agent packages scripts docs docker package.json package-lock.json .nvmrc .gitignore README.md; do
+            if [[ -e "$path" ]]; then
+              PATHS+=("$path")
+            fi
+          done
+          tar -czf /tmp/x-computer-deploy.tar.gz \
+            --exclude 'node_modules' \
+            --exclude 'node-agent/dist' \
+            --exclude '.git' \
+            --exclude '*.db' \
+            --exclude '.env' \
+            --exclude 'server/.env' \
+            --exclude 'server/.x-config.json' \
+            --exclude 'scripts/deploy.config.json' \
+            "${PATHS[@]}"
+          DEPLOY_PATH=/apps/x-computer bash scripts/remote-apply.sh
