@@ -6,6 +6,7 @@ import { useConfigStore } from '@/store/configStore';
 import { useAiDocumentStore } from '@/store/aiDocumentStore';
 import { openNotificationLink } from '@/utils/openNotificationLink';
 import { useDigitalHumanStore } from '@/store/digitalHumanStore';
+import { notifyIncomingBotMessage } from '@/utils/imBotAttention';
 import { buildComputerContext } from '@/utils/computerContext';
 import { getUserId } from '@/utils/userId';
 
@@ -111,6 +112,7 @@ export function useWebSocket() {
       case 'x_proactive_message':
         cs.addXProactiveMessage(msg.data);
         useDigitalHumanStore.getState().setActivity('alert', 5000);
+        notifyIncomingBotMessage('builtin-x');
         break;
       case 'notification_updated':
       case 'notification_created':
@@ -146,6 +148,7 @@ export function useWebSocket() {
           cs.addPersonalOutreach(payload);
           useDigitalHumanStore.getState().setActivity('alert', 6000);
           window.dispatchEvent(new CustomEvent('x:personal-agent-outreach', { detail: payload }));
+          notifyIncomingBotMessage('builtin-personal');
           if (
             typeof document !== 'undefined' &&
             document.hidden &&
@@ -183,6 +186,7 @@ export function useWebSocket() {
 
       case 'qq_channel_message':
         window.dispatchEvent(new CustomEvent('x:qq-channel-message', { detail: msg.data }));
+        if (msg.data?.fromId && msg.data.fromId !== 'self') notifyIncomingBotMessage('channel-qq');
         break;
 
       case 'im_group_created':

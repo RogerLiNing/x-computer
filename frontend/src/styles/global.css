@@ -118,6 +118,30 @@ textarea, input {
   animation: highlightFlash 0.8s ease-in-out;
 }
 
+/* QQ 风格：好友来消息后头像闪动，直到打开会话 */
+@keyframes imAvatarFlash {
+  0%,
+  49% {
+    opacity: 1;
+    filter: brightness(1);
+  }
+  50%,
+  100% {
+    opacity: 0.12;
+    filter: brightness(1.55);
+  }
+}
+.im-avatar-flash {
+  animation: imAvatarFlash 0.56s steps(1, end) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .im-avatar-flash {
+    animation: none;
+    outline: 2px solid #f43f5e;
+    outline-offset: 1px;
+  }
+}
+
 /* ── Noir Laboratory Chat Theme ── */
 .chat-theme {
   --ct-bg: #0D0D0D;
