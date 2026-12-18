@@ -57,10 +57,9 @@ describe('API', () => {
     it('返回 200 与 status ok', async () => {
       const res = await request(app).get('/api/health');
       expect(res.status).toBe(200);
-      expect(res.body).toHaveProperty('status', 'ok');
-      expect(res.body).toHaveProperty('version', '0.1.0');
-      expect(res.body).toHaveProperty('uptime');
-      expect(res.body).toHaveProperty('tasks');
+      expect(res.body).toEqual({ status: 'ok' });
+      expect(res.body).not.toHaveProperty('tasks');
+      expect(res.body).not.toHaveProperty('auditEntries');
       expect(res.body).toHaveProperty('auditEntries');
     });
   });

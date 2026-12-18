@@ -306,17 +306,10 @@ export async function runNpmInstallInSkillDir(skillDir: string): Promise<{ ok: b
   if (!fs.existsSync(pkgPath)) return { ok: true };
   const npmOk = await ensureNpmAvailable();
   if (!npmOk.ok) return { ok: false, error: npmOk.error };
-  return new Promise((resolve) => {
-    const child = spawn('sh', ['-c', 'npm install'],
-      { cwd: skillDir, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stderr = '';
-    child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
-    child.on('close', (code: number | null) => {
-      if (code === 0) resolve({ ok: true });
-      else resolve({ ok: false, error: stderr.trim().slice(0, 500) || `npm install exit ${code}` });
-    });
-    child.on('error', (err: Error) => resolve({ ok: false, error: err.message }));
-  });
+  const result = await runArgv(['npm', 'install'], { cwd: skillDir, timeoutMs: 120_000 });
+  if (result.timedOut) return { ok: false, error: 'npm install 超时' };
+  if (result.code === 0) return { ok: true };
+  return { ok: false, error: (result.stderr.trim() || result.stdout.trim() || `npm install exit ${result.code}`).slice(0, 500) };
 }
 
 /**

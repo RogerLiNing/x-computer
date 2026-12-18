@@ -4,6 +4,7 @@
 
 import { Router, type Request, type Response } from 'express';
 import type { AsyncDatabase } from '../db/database.js';
+import { createRequireAdmin } from '../middleware/requireAdmin.js';
 import { serverLogger } from '../observability/ServerLogger.js';
 
 interface Announcement {
@@ -43,38 +44,8 @@ export function createContentManagementRoutes(db: AsyncDatabase): Router {
   // ============================================================
   // 检查管理员权限的中间件
   // ============================================================
-  const requireAdmin = async (req: Request, res: Response, next: Function) => {
-    const userId = (req as any).userId;
-    
-    if (!userId || userId === 'anonymous') {
-      return res.status(401).json({ error: 'Unauthorized' });
-    }
-
-    try {
-      // Email is stored in auth_accounts, not users
-      const email = await db.queryOne<{ email: string } | undefined>(
-        'SELECT email FROM auth_accounts WHERE user_id = ?',
-        [userId]
-      );
-
-      if (!email?.email) {
-        return res.status(401).json({ error: 'User not found' });
-      }
-
-      const config = (global as any).__xComputerConfig;
-      const adminEmails = config?.admin?.emails ? config.admin.emails.split(',').map((e: string) => e.trim().toLowerCase()) : [];
-      const isAdmin = adminEmails.includes(email.email.toLowerCase());
-
-      if (!isAdmin) {
-        return res.status(403).json({ error: 'Forbidden: Admin only' });
-      }
-
-      next();
-    } catch (err) {
-      serverLogger.error('content-admin-check', '管理员权限检查失败', `error=${err instanceof Error ? err.message : String(err)}`);
-      res.status(500).json({ error: 'Failed to check admin permission' });
-    }
-  };
+  // 与全局 admin 中间件一致：使用 getAdminEmails()，勿读未设置的 __xComputerConfig
+  const requireAdmin = createRequireAdmin(db);
 
   // ============================================================
   // 公告管理 API
