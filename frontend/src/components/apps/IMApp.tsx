@@ -1,3 +1,5 @@
+import { QQAccounts, qqAvatar } from './QQAccounts';
+import type { QQProfile } from '../../utils/api';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '@/utils/api';
 import { useDesktopStore } from '@/store/desktopStore';
@@ -175,15 +177,10 @@ export function IMApp() {
   const [personalUnread, setPersonalUnread] = useState(0);
   const [personalPreview, setPersonalPreview] = useState('会主动给你发简报、催办待办、随时待命');
   const [personalLastTime, setPersonalLastTime] = useState<number>(Date.now());
-  const [qqStatus, setQqStatus] = useState<{
-    enabled: boolean;
-    status: string;
-    botName?: string;
-    selfOpenid?: string | null;
-  }>({ enabled: false, status: 'disconnected' });
-  const [qqUnread, setQqUnread] = useState(0);
-  const [qqPreview, setQqPreview] = useState<string | null>(null);
-  const [qqLastTime, setQqLastTime] = useState<number>(Date.now());
+  const [qqOpen,setQqOpen]=useState(false);
+  const [profiles,setProfiles]=useState<QQProfile[]>([]);
+  const [qqUnread,setQqUnread]=useState<Record<string,number>>({});
+  const [qqRecent,setQqRecent]=useState<Record<string,{text:string;time:number}>>({});
 
   // AI 对话式创建好友面板
   const [creatorOpen, setCreatorOpen] = useState(false);
@@ -213,18 +210,11 @@ export function IMApp() {
       const [agentsRes, groupsRes, qqRes] = await Promise.all([
         api.listAgents(),
         api.listWorkGroups().catch(() => ({ groups: [] })),
-        api.getQQStatus().catch(() => null),
+        api.listQQProfiles().catch(() => null),
       ]);
       setAgents(Array.isArray(agentsRes.agents) ? agentsRes.agents : []);
       setGroups(Array.isArray(groupsRes.groups) ? groupsRes.groups : []);
-      if (qqRes?.ok) {
-        setQqStatus({
-          enabled: qqRes.enabled,
-          status: qqRes.status,
-          botName: qqRes.botInfo?.username,
-          selfOpenid: qqRes.selfOpenid ?? null,
-        });
-      }
+      if (qqRes) setProfiles(qqRes.accounts);
     } catch {
       // ignore
     } finally {
@@ -253,12 +243,12 @@ export function IMApp() {
       }
     };
     const onQQMsg = (e: Event) => {
-      const detail = (e as CustomEvent<{ fromId?: string; text?: string; timestamp?: number }>).detail;
-      if (detail?.fromId && detail.fromId !== 'self' && !isViewingBotChat('channel-qq')) {
-        setQqUnread((n) => n + 1);
+      const detail = (e as CustomEvent<{qqId?:string;fromId?:string;text?:string}>).detail;
+      const id=detail?.qqId?'channel-qq:'+detail.qqId:'channel-qq';
+      if(detail?.fromId && detail.fromId!=='self' && !isViewingBotChat(id)){
+        setQqUnread(prev=>({...prev,[id]:(prev[id]||0)+1}));
       }
-      if (detail?.text) setQqPreview(detail.text.slice(0, 40));
-      setQqLastTime(detail?.timestamp || Date.now());
+      setQqRecent(prev=>({...prev,[id]:{text:detail?.text?.slice(0,40)||'',time:Date.now()}}));
     };
     const onRead = (e: Event) => {
       const botId = (e as CustomEvent<{ botId?: string }>).detail?.botId;
@@ -267,7 +257,7 @@ export function IMApp() {
         const toasts = useConnectionStore.getState().personalOutreachToasts;
         for (const toast of toasts) useConnectionStore.getState().dismissPersonalOutreach(toast.id);
       }
-      if (botId === 'channel-qq') setQqUnread(0);
+      if (botId?.startsWith('channel-qq')) setQqUnread(prev=>({...prev,[botId]:0}));
       if (botId === 'builtin-x') {
         for (const msg of useConnectionStore.getState().xProactiveMessages) {
           if (!msg.read) useConnectionStore.getState().markXProactiveRead(msg.id);
@@ -297,22 +287,16 @@ export function IMApp() {
     const xUnread = xProactiveMessages.filter((m) => !m.read).length;
     const latestToast = personalOutreachToasts[0];
     const core: BuddyItem[] = [
-      {
-        id: 'channel-qq',
-        name: qqStatus.botName || 'QQ 渠道好友',
-        avatar: '🐧',
-        role: qqStatus.status === 'connected' ? 'QQ 已连接' : 'QQ 未连接',
-        signature:
-          qqPreview ||
-          (qqStatus.status === 'connected' ? '与手机 QQ 实时双向互通' : '点击打开连接或在设置中配置'),
-        defaultGroupId: 'grp-channels',
-        scene: 'normal_chat',
-        channel: 'qq',
-        isBotBadge: true,
-        online: qqStatus.status === 'connected',
-        unreadCount: qqUnread,
-        lastTime: qqLastTime,
-      },
+      ...profiles.map((a):BuddyItem=>{
+        const id=a.id?'channel-qq:'+a.id:'channel-qq';
+        const online=a.status==='connected';
+        return {
+          id,name:a.name,avatar:a.avatar,role:online?'QQ 已连接':a.enabled?'QQ 未连接':'QQ 已停用',
+          signature:qqRecent[id]?.text||a.description||'QQ · '+a.appId,
+          defaultGroupId:'grp-channels',scene:'normal_chat',channel:'qq',isBotBadge:true,
+          online,unreadCount:qqUnread[id]||0,lastTime:qqRecent[id]?.time||0,
+        };
+      }),
       {
         id: 'builtin-personal',
         name: '个人助理',
@@ -372,9 +356,8 @@ export function IMApp() {
     personalOutreachToasts,
     personalPreview,
     personalUnread,
-    qqLastTime,
-    qqPreview,
-    qqStatus,
+    profiles,
+    qqRecent,
     qqUnread,
     xProactiveMessages,
   ]);
@@ -407,7 +390,7 @@ export function IMApp() {
   const openBuddyChat = (buddy: BuddyItem) => {
     acknowledgeOpenedBot(buddy.id);
     if (buddy.id === 'builtin-personal') setPersonalUnread(0);
-    if (buddy.id === 'channel-qq') setQqUnread(0);
+    if (buddy.id?.startsWith('channel-qq')) setQqUnread(prev=>({...prev,[buddy.id]:0}));
     useImChatStore.getState().openTab({
       botId: buddy.id,
       agentId: buddy.agentId,
@@ -429,7 +412,7 @@ export function IMApp() {
       role: buddy.role,
       signature: buddy.signature,
       scene: buddy.scene,
-      windowTitle: `${buddy.avatar} ${buddy.name}`,
+      windowTitle: `${buddy.avatar.startsWith('https://')?'🐧':buddy.avatar} ${buddy.name}`,
     });
   };
 
@@ -638,6 +621,7 @@ export function IMApp() {
 
   return (
     <div className="h-full flex flex-col bg-[#19191b] text-[#e5e5e7] select-none relative overflow-hidden">
+      {qqOpen && <QQAccounts accounts={profiles} refresh={loadAll} close={()=>setQqOpen(false)} />}
       {/* 顶部 macOS QQ NT 个人资料区 */}
       <div className="px-3.5 pt-3 pb-2.5 bg-[#19191b]">
         <div className="flex items-center gap-3">
@@ -743,6 +727,7 @@ export function IMApp() {
               className="absolute right-0 top-9 z-30 w-40 rounded-xl bg-[#26262a] border border-white/10 shadow-2xl py-1 text-xs"
               onMouseLeave={() => setPlusMenuOpen(false)}
             >
+              <button className="w-full px-3 py-2 text-left hover:bg-white/10" onClick={()=>{setPlusMenuOpen(false);setQqOpen(true)}}>🐧 添加 / 管理 QQ 渠道</button>
               <button
                 type="button"
                 onClick={() => {
@@ -868,7 +853,7 @@ export function IMApp() {
                               flashingByBot[b.id] ? 'im-avatar-flash' : ''
                             }`}
                           >
-                            {b.avatar}
+                            {b.channel==='qq'?qqAvatar(b.avatar):b.avatar}
                           </div>
                           <span
                             className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-[#1b1b1d] ${
@@ -1083,7 +1068,7 @@ export function IMApp() {
                                     flashingByBot[b.id] ? 'im-avatar-flash' : ''
                                   }`}
                                 >
-                                  {b.avatar}
+                                  {b.channel==='qq'?qqAvatar(b.avatar):b.avatar}
                                 </div>
                                 <span
                                   className={`absolute bottom-0 right-0 w-2 h-2 rounded-full border-2 border-[#1b1b1d] ${

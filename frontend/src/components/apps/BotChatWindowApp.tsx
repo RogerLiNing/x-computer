@@ -1,3 +1,4 @@
+import {qqAvatar} from './QQAccounts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/utils/api';
 import { useLLMConfigStore } from '@/store/llmConfigStore';
@@ -120,7 +121,8 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
 
   const currentTab = tabs.find((t) => t.botId === activeBotId) ?? tabs[0];
   const botId = currentTab?.botId ?? String(metadata?.botId ?? 'builtin-personal');
-  const channel = currentTab?.channel ?? (metadata?.channel === 'qq' ? 'qq' : undefined);
+  const qqId = botId.startsWith('channel-qq:') ? botId.slice('channel-qq:'.length) : '';
+  const channel = currentTab ? currentTab.channel : (metadata?.channel === 'qq' ? 'qq' : undefined);
   const agentId = currentTab?.agentId ?? (typeof metadata?.agentId === 'string' ? metadata.agentId : undefined);
   const botName = currentTab?.botName ?? String(metadata?.botName ?? 'Bot 好友');
   const avatar = currentTab?.avatar ?? String(metadata?.avatar ?? '🤖');
@@ -196,7 +198,8 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
       setSessionId(currentTab.sessionId);
     }
 
-    if (alreadyLoaded || isCurrentlyStreaming) {
+    if (channel==='qq') { setQqTargetId(''); setQqConnected(false); }
+    if ((alreadyLoaded && channel!=='qq') || isCurrentlyStreaming) {
       setLoading(false);
       scrollToBottom();
       return;
@@ -208,8 +211,8 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
       try {
         if (channel === 'qq') {
           const [st, inbox] = await Promise.all([
-            api.getQQStatus().catch(() => null),
-            api.getQQInbox(50).catch(() => ({ ok: false, messages: [] })),
+            api.getQQStatus(qqId).catch(() => null),
+            api.getQQInbox(50,qqId).catch(() => ({ ok: false, messages: [] })),
           ]);
           if (cancelled) return;
           setQqConnected(st?.status === 'connected');
@@ -281,9 +284,9 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
   useEffect(() => {
     if (channel !== 'qq') return;
     const onQQ = (e: Event) => {
-      const m = (e as CustomEvent<{ id: string; fromId: string; fromName?: string; text?: string; chatId?: string }>).detail;
-      if (!m?.id) return;
-      if (m.fromId !== 'self' && m.fromId && !qqTargetId) setQqTargetId(m.fromId);
+      const m = (e as CustomEvent<{ qqId?:string; isGroup?:boolean; id: string; fromId: string; fromName?: string; text?: string; chatId?: string }>).detail;
+      if (!m?.id || (m.qqId||'')!==qqId) return;
+      if (!m.isGroup && m.fromId !== 'self' && m.fromId && !qqTargetId) setQqTargetId(m.fromId);
       setMessages((prev) => {
         if (prev.some((x) => x.id === m.id)) return prev;
         return [
@@ -299,7 +302,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
     };
     window.addEventListener('x:qq-channel-message', onQQ);
     return () => window.removeEventListener('x:qq-channel-message', onQQ);
-  }, [channel, qqTargetId, scrollToBottom]);
+  }, [channel, qqId, qqTargetId, scrollToBottom, setMessages]);
 
   // 实时接收 Personal Agent 或提醒推送到本会话的消息
   useEffect(() => {
@@ -401,7 +404,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
       setInput('');
       setSending(true);
       try {
-        const res = await api.qqSendMessage({ text, targetId: qqTargetId.trim() || undefined });
+        const res = await api.qqSendMessage({ qqId, text, targetId: qqTargetId.trim() || undefined });
         if (!res.ok) {
           setError(res.error || 'QQ 发送失败');
         } else if (res.message) {
@@ -703,7 +706,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
                 >
                   <div className="relative shrink-0">
                     <div className="w-9 h-9 rounded-full bg-[#242428] border border-white/[0.06] flex items-center justify-center text-base">
-                      {t.avatar}
+                      {t.channel==='qq'?qqAvatar(t.avatar):t.avatar}
                     </div>
                     {isTabStreaming && (
                       <span
@@ -760,7 +763,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
       <div className="px-4 py-2.5 border-b border-white/[0.06] bg-[#1a1a1d] flex items-center gap-2.5">
         <div className="relative shrink-0">
           <div className="w-8 h-8 rounded-full bg-[#2a2a2e] border border-white/10 flex items-center justify-center text-base">
-            {avatar}
+            {channel==='qq'?qqAvatar(avatar):avatar}
           </div>
           <span
             className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#1a1a1d] ${
@@ -794,7 +797,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
               setQqConnecting(true);
               setError(null);
               try {
-                const r = await api.qqConnect();
+                const r = await api.qqConnect(qqId);
                 if (r.ok) {
                   setQqConnected(true);
                   window.dispatchEvent(new Event('x:im-agents-changed'));
@@ -871,7 +874,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
                     isUser ? 'bg-[#0099ff]/25' : 'bg-[#2a2a2e]'
                   }`}
                 >
-                  {isUser ? '🧑‍🚀' : avatar}
+                  {isUser ? '🧑‍🚀' : channel==='qq'?qqAvatar(avatar):avatar}
                 </div>
 
                 <div className={`max-w-[82%] flex flex-col gap-1.5 ${isUser ? 'items-end' : 'items-start'}`}>

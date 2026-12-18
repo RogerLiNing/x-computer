@@ -19,7 +19,7 @@ import { publicLLMConfig, mergeUserLLMConfig } from '../llm/publicConfig.js';
 import { canConfigureUserLLM } from '../llm/userConfigAccess.js';
 
 const LLM_CONFIG_KEY = 'llm_config';
-const SERVER_KEYS = new Set(['auth', 'container', 'database', 'mcp_servers', 'email', 'oauth', 'runtime_profile', 'tool_loading_mode', '__proto__', 'constructor', 'prototype']);
+const SERVER_KEYS = new Set(['qq_accounts_private', 'auth', 'container', 'database', 'mcp_servers', 'email', 'oauth', 'runtime_profile', 'tool_loading_mode', '__proto__', 'constructor', 'prototype']);
 // Machine config keys must not alias reserved ASCII names under a database collation.
 const privateKey = (key: string) => {const normalized=key.toLowerCase();return /[^\x21-\x7e]/.test(key) || SERVER_KEYS.has(normalized) || normalized==='auth_password_reset_v1' || normalized.startsWith('auth_session:');};
 
@@ -77,6 +77,9 @@ async function preserveMessagingSecrets(db: AppDatabase, userId: string, key: st
   if (!raw) return next;
   let prev: Record<string, unknown> = {};
   try { prev = JSON.parse(raw) as Record<string, unknown>; } catch { return next; }
+  if(key==='qq_config' && prev.appId===next.appId) {
+    for(const k of ['name','description','avatar']) if(next[k]===undefined) next[k]=prev[k];
+  }
   for (const field of ['botToken', 'appToken', 'secret'] as const) {
     const incoming = next[field];
     if ((incoming === undefined || incoming === null || incoming === '') && typeof prev[field] === 'string' && prev[field]) {

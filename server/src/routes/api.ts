@@ -1185,7 +1185,7 @@ export function createApiRouter(
       } : {}),
     };
     setQQMessageHandler((userId, msg) => { void handleQQMessage(qqLoopDeps, userId, msg).catch(() => console.warn('[channel] QQ message not queued')); });
-      if(backgroundAutostart)void reconnectQQForConfiguredUsers(db.getConfig.bind(db), () => db.getUserIdsWithConfigKey('qq_config'));
+      if(backgroundAutostart)void reconnectQQForConfiguredUsers(db.getConfig.bind(db), async () => [...new Set([...(await db.getUserIdsWithConfigKey('qq_config')), ...(await db.getUserIdsWithConfigKey('qq_accounts_private'))])]);
     }
   }
 

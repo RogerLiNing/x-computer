@@ -235,6 +235,10 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export interface UsageTotals { calls: number; promptTokens: number; completionTokens: number; costUsd: number | null }
 
+export interface QQProfile {
+  id:string; appId:string; name:string; description:string; avatar:string; enabled:boolean; sandbox:boolean; status:string;
+}
+const qqPath = (action:string,id='') => '/qq/'+action+(id?'?qqId='+encodeURIComponent(id):'');
 export const api = {
   // Mode
   getMode: () => request<{ mode: string }>('/mode'),
@@ -1760,20 +1764,23 @@ export const api = {
     request<{ ok: boolean; messages: Array<{ id: string; fromId: string; fromName?: string; chatId?: string; text?: string; timestamp?: number; isGroup: boolean }>; error?: string }>(`/slack/inbox?limit=${limit}`),
 
   // ── QQ 渠道
-  getQQStatus: () =>
-    request<{ ok: boolean; enabled: boolean; status: string; botInfo?: { id?: string; username?: string }; dmPolicy?: string; groupPolicy?: string; selfOpenid?: string | null; error?: string }>('/qq/status'),
-  qqConnect: () =>
-    request<{ ok: boolean; error?: string }>('/qq/connect', { method: 'POST' }),
+  listQQProfiles: () => request<{accounts:QQProfile[]}>('/qq/accounts'),
+  saveQQProfile: (body: Omit<QQProfile,'id'|'status'> & {secret:string;edit:boolean}) =>
+    request<{id:string}>('/qq/accounts',{method:'POST',body:JSON.stringify(body)}),
+  getQQStatus: (id='') =>
+    request<{ ok: boolean; enabled: boolean; status: string; botInfo?: { id?: string; username?: string }; dmPolicy?: string; groupPolicy?: string; selfOpenid?: string | null; error?: string }>(qqPath('status',id)),
+  qqConnect: (id='') =>
+    request<{ ok: boolean; error?: string }>(qqPath('connect',id), { method: 'POST' }),
   qqDisconnect: () =>
     request<{ ok: boolean; error?: string }>('/qq/disconnect', { method: 'POST' }),
-  getQQInbox: (limit = 20) =>
-    request<{ ok: boolean; messages: Array<{ id: string; fromId: string; fromName?: string; chatId?: string; text?: string; timestamp?: number; isGroup: boolean }>; error?: string }>(`/qq/inbox?limit=${limit}`),
-  qqSendMessage: (body: { text: string; targetId?: string; targetType?: 'private' | 'group' }) =>
+  getQQInbox: (limit = 20,id='') =>
+    request<{ ok: boolean; messages: Array<{ id: string; fromId: string; fromName?: string; chatId?: string; text?: string; timestamp?: number; isGroup: boolean }>; error?: string }>(`/qq/inbox?limit=${limit}&qqId=${encodeURIComponent(id)}`),
+  qqSendMessage: (body: { qqId?:string; text: string; targetId?: string; targetType?: 'private' | 'group' }) =>
     request<{
       ok: boolean;
       message?: { id: string; fromId: string; fromName?: string; chatId?: string; text?: string; timestamp?: number; isGroup: boolean };
       error?: string;
-    }>('/qq/send', { method: 'POST', body: JSON.stringify(body) }),
+    }>(qqPath('send',body.qqId), { method: 'POST', body: JSON.stringify(body) }),
 
   /** 获取单个配置 */
   getUserConfigKey: (key: string) =>
