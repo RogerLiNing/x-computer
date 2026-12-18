@@ -16,7 +16,7 @@ import { useTaskStore } from '@/store/taskStore';
 import { setMiniAppsFromApi } from '@/appRegistry';
 import { api, type ChatRunSnapshot, type ChatRunArtifact } from '@/utils/api';
 import { buildComputerContext, formatComputerContextForPrompt, formatTaskSummaryForPrompt } from '@/utils/computerContext';
-import { MarkdownContent, type ToolCallRecord } from '@/components/shared';
+import { MarkdownContent, AgentActivityPanel, type ToolCallRecord } from '@/components/shared';
 import { LivingAIStatusPanel } from './XApp/LivingAIStatusPanel';
 import { useChatRun } from './ChatApp/useChatRun';
 import { ChatRunPanel } from './ChatApp/ChatRunPanel';
@@ -974,11 +974,13 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
                       : 'bg-white/5 text-desktop-text/90 border border-white/5'
                   }`}
                 >
-                  {m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0 && (
-                    <div className="space-y-1">
-                      {m.toolCalls.map((tc) => (
-                        <ToolCallBlock key={tc.id} tc={tc} />
-                      ))}
+                  {m.role === 'assistant' && ((m.toolCalls && m.toolCalls.length > 0) || (loading && messages[messages.length - 1]?.id === m.id)) && (
+                    <div className="mb-1">
+                      <AgentActivityPanel
+                        toolCalls={m.toolCalls}
+                        thinking={loading && messages[messages.length - 1]?.id === m.id && !m.content}
+                        compact
+                      />
                     </div>
                   )}
                   {(m.content || (m.role === 'assistant' && loading && messages[messages.length - 1]?.id === m.id)) && (

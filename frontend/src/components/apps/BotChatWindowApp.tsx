@@ -9,10 +9,12 @@ import {
   type AttachedFileItem,
   type ChatBubble,
 } from '@/store/imChatStore';
-import { MarkdownContent, MarkdownWithThink } from '@/components/shared';
+import { MarkdownContent, MarkdownWithThink, AgentActivityPanel } from '@/components/shared';
+import type { ToolCallRecord } from '@/components/shared';
 import { BotCapabilitiesDrawer } from './BotCapabilitiesDrawer';
 import { acknowledgeOpenedBot, clearBotFlashIfViewing, notifyIncomingBotMessage } from '@/utils/imBotAttention';
 import { applyBotToolEvent, finishRunningToolSteps } from '@/utils/imToolSteps';
+import { extractPlanFromToolCalls } from '@/utils/agentActivity';
 import {
   Bot,
   Check,
@@ -501,13 +503,21 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
           if (ev.type === 'tool_start' && ev.toolName) {
             setBotStreaming(targetBotId, { activeTool: ev.toolName });
             setBotMessages(targetBotId, (prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, toolSteps: applyBotToolEvent(m.toolSteps ?? [], ev) } : m)),
+              prev.map((m) => {
+                if (m.id !== assistantId) return m;
+                const toolSteps = applyBotToolEvent(m.toolSteps ?? [], ev);
+                return { ...m, toolSteps, plan: extractPlanFromToolCalls(toolSteps.map((s) => ({ toolName: s.name, input: s.input }))) ?? m.plan };
+              }),
             );
             if (useImChatStore.getState().activeBotId === targetBotId) scrollToBottom();
           } else if (ev.type === 'tool_complete' || ev.type === 'tool_end' || ev.type === 'tool_error') {
             setBotStreaming(targetBotId, { activeTool: null });
             setBotMessages(targetBotId, (prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, toolSteps: applyBotToolEvent(m.toolSteps ?? [], ev) } : m)),
+              prev.map((m) => {
+                if (m.id !== assistantId) return m;
+                const toolSteps = applyBotToolEvent(m.toolSteps ?? [], ev);
+                return { ...m, toolSteps, plan: extractPlanFromToolCalls(toolSteps.map((s) => ({ toolName: s.name, input: s.input }))) ?? m.plan };
+              }),
             );
           }
         },
@@ -875,37 +885,20 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
                 </div>
 
                 <div className={`max-w-[82%] flex flex-col gap-1.5 ${isUser ? 'items-end' : 'items-start'}`}>
-                  {/* 精致紧凑的工具调用进度胶囊 */}
-                  {!isUser && hasToolSteps && (
-                    <div className="flex flex-col items-stretch gap-1 w-full min-w-[160px]">
-                      {m.toolSteps!.map((step) => (
-                        <div
-                          key={step.id}
-                          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
-                            step.status === 'running'
-                              ? 'bg-[#222226] border-[#0099ff]/35 text-zinc-200'
-                              : step.status === 'error'
-                                ? 'bg-rose-500/10 border-rose-500/25 text-rose-300'
-                                : 'bg-[#202024] border-white/[0.07] text-zinc-400'
-                          }`}
-                          title={step.name}
-                        >
-                          {step.status === 'running' ? (
-                            <Loader2 size={11} className="animate-spin text-[#0099ff] shrink-0" />
-                          ) : step.status === 'error' ? (
-                            <X size={11} className="text-rose-400 shrink-0" />
-                          ) : (
-                            <Check size={11} className="text-emerald-400 shrink-0" />
-                          )}
-                          <span>{formatToolLabel(step.name)}</span>
-                          {step.status === 'done' && typeof step.duration === 'number' && step.duration > 0 && (
-                            <span className="text-[10px] text-zinc-500">
-                              {(step.duration / 1000).toFixed(1)}s
-                            </span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
+                  {/* 工具调用：折叠只看汇总和最新一步，展开看完整列表 */}
+                  {!isUser && (hasToolSteps || m.plan || isStreamingThis) && (
+                    <AgentActivityPanel
+                      compact
+                      plan={m.plan}
+                      thinking={isStreamingThis && !trimmedContent}
+                      toolCalls={(m.toolSteps ?? []).map((step): ToolCallRecord => ({
+                        id: step.id,
+                        toolName: step.name,
+                        status: step.status === 'done' ? 'completed' : step.status === 'error' ? 'failed' : 'running',
+                        input: step.input,
+                        duration: step.duration,
+                      }))}
+                    />
                   )}
 
                   {/* 正文气泡：有内容或媒体时才渲染，避免空灰框 */}

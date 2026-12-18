@@ -10,6 +10,7 @@ export interface ToolStep {
   name: string;
   status: 'running' | 'done' | 'error';
   duration?: number;
+  input?: Record<string, unknown>;
 }
 
 export interface ChatBubble {
@@ -19,6 +20,7 @@ export interface ChatBubble {
   images?: string[];
   attachedFiles?: AttachedFileItem[];
   toolSteps?: ToolStep[];
+  plan?: { steps: Array<{ id: string; title: string; status: 'pending' | 'running' | 'done' | 'skipped' }> };
   createdAt?: string;
 }
 
