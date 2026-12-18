@@ -14,26 +14,32 @@ const KNOWN_KEYS = [
   'x-computer-desktop-icon-layout',
   'x-computer-system-logs',
   'audio_api_config',
+  'password-history',
+  'llm-secrets',
 ];
 
 /** 清空 localStorage 中所有 x-computer 相关及已知配置键 */
-function clearLocalStorage(): void {
+function clearStorage(storage: Storage): void {
   try {
     for (const key of KNOWN_KEYS) {
-      localStorage.removeItem(key);
+      storage.removeItem(key);
     }
-    // 兜底：删除所有以 x-computer 开头的键
     const keys: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && (k.startsWith('x-computer') || k === 'audio_api_config')) {
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k && (k.startsWith('x-computer') || k === 'audio_api_config' || k === 'password-history' || k === 'llm-secrets')) {
         keys.push(k);
       }
     }
-    keys.forEach((k) => localStorage.removeItem(k));
+    keys.forEach((k) => storage.removeItem(k));
   } catch {
     // ignore quota / disabled
   }
+}
+
+function clearLocalStorage(): void {
+  clearStorage(localStorage);
+  clearStorage(sessionStorage);
 }
 
 /** 清空当前域名下的 Cookie */

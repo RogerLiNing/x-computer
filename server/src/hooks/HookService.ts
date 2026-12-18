@@ -8,6 +8,7 @@
 import { randomBytes } from 'crypto';
 import type { AppDatabase } from '../db/database.js';
 import { serverLogger } from '../observability/ServerLogger.js';
+import { assertPublicHttpUrl, safeFetch } from '../security/ssrf.js';
 
 /** Lifecycle points where hooks can be registered. */
 export type HookPoint =
@@ -91,6 +92,7 @@ export class HookService {
     headers?: Record<string, string>;
     priority?: number;
   }): Promise<Hook> {
+    await assertPublicHttpUrl(params.url);
     const id = uuid();
     const now = Date.now();
 
@@ -171,6 +173,7 @@ export class HookService {
   }): Promise<Hook | null> {
     const existing = await this.getHook(id, userId);
     if (!existing) return null;
+    if (params.url) await assertPublicHttpUrl(params.url);
 
     const now = Date.now();
     const updated = {
@@ -267,7 +270,8 @@ export class HookService {
         ...hook.headers,
       };
 
-      const response = await fetch(hook.url, {
+      await assertPublicHttpUrl(hook.url);
+      const response = await safeFetch(hook.url, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),

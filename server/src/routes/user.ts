@@ -42,6 +42,50 @@ async function saveUserLLMConfig(db: AppDatabase, userId: string, value: unknown
   throw new Error('模型配置同时发生了修改，请重试');
 }
 
+
+const MESSAGING_CONFIG_KEYS = new Set([
+  'telegram_config', 'discord_config', 'slack_config', 'whatsapp_config', 'qq_config',
+]);
+
+/** GET 返回时脱敏 bot/app token：仅暴露是否已配置 */
+function redactMessagingSecrets(key: string, value: unknown): unknown {
+  if (!MESSAGING_CONFIG_KEYS.has(key) || !value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const obj = { ...(value as Record<string, unknown>) };
+  if ('botToken' in obj) {
+    obj.botTokenConfigured = typeof obj.botToken === 'string' && obj.botToken.length > 0;
+    delete obj.botToken;
+  }
+  if ('appToken' in obj) {
+    obj.appTokenConfigured = typeof obj.appToken === 'string' && obj.appToken.length > 0;
+    delete obj.appToken;
+  }
+  if ('secret' in obj) {
+    obj.secretConfigured = typeof obj.secret === 'string' && obj.secret.length > 0;
+    delete obj.secret;
+  }
+  return obj;
+}
+
+/** PUT 时若客户端未提交明文 token（因 GET 已脱敏），保留服务端已存值 */
+async function preserveMessagingSecrets(db: AppDatabase, userId: string, key: string, value: unknown): Promise<unknown> {
+  if (!MESSAGING_CONFIG_KEYS.has(key) || !value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const next = { ...(value as Record<string, unknown>) };
+  delete next.botTokenConfigured;
+  delete next.appTokenConfigured;
+  delete next.secretConfigured;
+  const raw = await db.getConfig(userId, key);
+  if (!raw) return next;
+  let prev: Record<string, unknown> = {};
+  try { prev = JSON.parse(raw) as Record<string, unknown>; } catch { return next; }
+  for (const field of ['botToken', 'appToken', 'secret'] as const) {
+    const incoming = next[field];
+    if ((incoming === undefined || incoming === null || incoming === '') && typeof prev[field] === 'string' && prev[field]) {
+      next[field] = prev[field];
+    }
+  }
+  return next;
+}
+
 export function createUserRouter(db: AppDatabase, subscriptionService?: SubscriptionService): Router {
   const router = Router();
   router.param('key',(_req,res,next,key)=>{
@@ -124,9 +168,9 @@ export function createUserRouter(db: AppDatabase, subscriptionService?: Subscrip
       if(privateKey(key))continue;
       if (key === LLM_CONFIG_KEY && !canEditLLM) continue; // 非专业版不返回用户存储的 llm_config
       try {
-        parsed[key] = key === LLM_CONFIG_KEY ? publicLLMConfig(JSON.parse(value)) : JSON.parse(value);
+        parsed[key] = key === LLM_CONFIG_KEY ? publicLLMConfig(JSON.parse(value)) : redactMessagingSecrets(key, JSON.parse(value));
       } catch {
-        parsed[key] = key === LLM_CONFIG_KEY ? publicLLMConfig(undefined) : value;
+        parsed[key] = key === LLM_CONFIG_KEY ? publicLLMConfig(undefined) : redactMessagingSecrets(key, value);
       }
     }
     const defaults = loadDefaultConfig();
@@ -172,9 +216,9 @@ export function createUserRouter(db: AppDatabase, subscriptionService?: Subscrip
       return;
     }
     try {
-      res.json({ key, value: key === LLM_CONFIG_KEY ? publicLLMConfig(JSON.parse(value)) : JSON.parse(value) });
+      res.json({ key, value: key === LLM_CONFIG_KEY ? publicLLMConfig(JSON.parse(value)) : redactMessagingSecrets(key, JSON.parse(value)) });
     } catch {
-      res.json({ key, value: key === LLM_CONFIG_KEY ? publicLLMConfig(undefined) : value });
+      res.json({ key, value: key === LLM_CONFIG_KEY ? publicLLMConfig(undefined) : redactMessagingSecrets(key, value) });
     }
   });
 
@@ -198,7 +242,8 @@ export function createUserRouter(db: AppDatabase, subscriptionService?: Subscrip
     }
     for (const [key, value] of Object.entries(body)) {
       if (key === LLM_CONFIG_KEY) continue;
-      const strValue = typeof value === 'string' ? value : JSON.stringify(value);
+      const merged = await preserveMessagingSecrets(db, userId, key, value);
+      const strValue = typeof merged === 'string' ? merged : JSON.stringify(merged);
       await db.setConfig(userId, key, strValue);
     }
     res.json({ success: true });
@@ -227,7 +272,8 @@ export function createUserRouter(db: AppDatabase, subscriptionService?: Subscrip
         return res.status(400).json({ error: '模型配置保存失败，请检查配置或重试' });
       }
     }
-    const strValue = typeof value === 'string' ? value : JSON.stringify(value);
+    const merged = await preserveMessagingSecrets(db, userId, key, value);
+    const strValue = typeof merged === 'string' ? merged : JSON.stringify(merged);
     await db.setConfig(userId, key, strValue);
     res.json({ success: true, key });
   });

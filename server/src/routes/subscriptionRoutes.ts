@@ -204,29 +204,7 @@ export function createSubscriptionRoutes(
     }
   });
 
-  /**
-   * POST /api/subscriptions/webhook
-   * Stripe Webhook 端点
-   */
-  router.post('/webhook', async (req, res) => {
-    if (!stripeService) {
-      return res.status(501).json({ error: 'Stripe not configured' });
-    }
-
-    const signature = req.headers['stripe-signature'] as string;
-
-    if (!signature) {
-      return res.status(400).json({ error: 'Missing stripe-signature header' });
-    }
-
-    try {
-      await stripeService.handleWebhook(req.body, signature);
-      res.json({ received: true });
-    } catch (err) {
-      serverLogger.error('api/subscriptions/webhook', 'Webhook 处理失败', `error=${err instanceof Error ? err.message : String(err)}`);
-      res.status(400).json({ error: 'Webhook processing failed' });
-    }
-  });
+  // Stripe webhook 已迁至公开路径 POST /webhook/stripe（raw body + 验签，无需登录）
 
   return router;
 }

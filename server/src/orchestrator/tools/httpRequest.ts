@@ -8,6 +8,7 @@
 
 import type { ToolDefinition } from '@x-computer/shared';
 import type { ToolExecutorDeps, ToolHandler } from './types.js';
+import { assertPublicHttpUrl, safeFetch } from '../../security/ssrf.js';
 
 const MAX_BODY_SIZE = 100 * 1024; // 100KB
 
@@ -131,6 +132,11 @@ export function createHttpRequestHandler(deps: ToolExecutorDeps): ToolHandler {
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       return { error: 'url 必须以 http:// 或 https:// 开头' };
     }
+    try {
+      await assertPublicHttpUrl(url);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : 'URL 未通过安全校验' };
+    }
 
     const method = String(input.method ?? 'GET').toUpperCase();
     const allowedMethods = ['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS'];
@@ -181,12 +187,11 @@ export function createHttpRequestHandler(deps: ToolExecutorDeps): ToolHandler {
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const res = await fetch(url, {
+      const res = await safeFetch(url, {
         method,
         headers: userHeaders,
         body,
         signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
-        redirect: 'follow',
       });
 
       clearTimeout(timeoutId);

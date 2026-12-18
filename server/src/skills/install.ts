@@ -9,6 +9,26 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { getSkillsRoot } from './discovery.js';
+import { assertPublicHttpUrl, safeFetch } from '../security/ssrf.js';
+
+const SAFE_NAME = /^[a-zA-Z0-9._-]+$/;
+
+function assertSafeSkillName(name: string, label = 'skill.name'): void {
+  if (!name || !SAFE_NAME.test(name)) {
+    throw new Error(`${label} 仅允许字母、数字、点、下划线与短横线`);
+  }
+}
+
+function assertPathInsideRoot(root: string, candidate: string): string {
+  const resolvedRoot = fs.realpathSync(root);
+  const resolved = fs.existsSync(candidate) ? fs.realpathSync(candidate) : path.resolve(candidate);
+  const rel = path.relative(resolvedRoot, resolved);
+  if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+    throw new Error('写入路径越出 skills 根目录');
+  }
+  return resolved;
+}
+
 
 function runShell(cmd: string, cwd?: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
@@ -546,11 +566,20 @@ export async function installFromUrl(
   targetRoot?: string
 ): Promise<SkillInstallResult> {
   const skillsRoot = targetRoot ?? getSkillsRoot();
+  fs.mkdirSync(skillsRoot, { recursive: true });
+  const resolvedSkillsRoot = fs.realpathSync(skillsRoot);
   const url = baseUrl.endsWith('/') ? baseUrl : baseUrl + '/';
-  const indexUrl = new URL('index.json', url).href;
+  let indexUrl: string;
+  try {
+    indexUrl = new URL('index.json', url).href;
+    await assertPublicHttpUrl(indexUrl);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, message: `URL 未通过安全校验: ${msg}` };
+  }
   let data: { skills?: IndexSkill[] };
   try {
-    const res = await fetch(indexUrl, { signal: AbortSignal.timeout(15000) });
+    const res = await safeFetch(indexUrl, { signal: AbortSignal.timeout(15000) });
     if (!res.ok) {
       return { ok: false, message: `拉取 index.json 失败: ${res.status} ${res.statusText}` };
     }
@@ -568,20 +597,28 @@ export async function installFromUrl(
   if (!skill?.name || !Array.isArray(skill.files) || skill.files.length === 0) {
     return { ok: false, message: `无效的 skill 条目: ${JSON.stringify(skill ?? '')}` };
   }
-  const targetDir = path.join(skillsRoot, skill.name);
+  try {
+    assertSafeSkillName(skill.name);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, message: msg, skillName: skill.name, dirName: skill.name };
+  }
+  const targetDir = path.join(resolvedSkillsRoot, skill.name);
   try {
     fs.mkdirSync(targetDir, { recursive: true });
+    assertPathInsideRoot(resolvedSkillsRoot, targetDir);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return { ok: false, message: `创建目录失败: ${msg}`, skillName: skill.name, dirName: skill.name };
   }
   const host = url.replace(/\/$/, '');
   for (const file of skill.files) {
-    if (!file || file.includes('..')) continue;
-    const fileUrl = `${host}/${encodeURIComponent(skill.name)}/${encodeURIComponent(file)}`;
+    if (!file || file.includes('..') || file.split('/').some((part) => part === '..' || !SAFE_NAME.test(part))) continue;
+    const fileUrl = `${host}/${encodeURIComponent(skill.name)}/${file.split('/').map(encodeURIComponent).join('/')}`;
     const destPath = path.join(targetDir, file);
     try {
-      const res = await fetch(fileUrl, { signal: AbortSignal.timeout(15000) });
+      await assertPublicHttpUrl(fileUrl);
+      const res = await safeFetch(fileUrl, { signal: AbortSignal.timeout(15000) });
       if (!res.ok) {
         return {
           ok: false,
@@ -592,8 +629,10 @@ export async function installFromUrl(
       }
       const dir = path.dirname(destPath);
       fs.mkdirSync(dir, { recursive: true });
+      assertPathInsideRoot(resolvedSkillsRoot, destPath);
       const buf = Buffer.from(await res.arrayBuffer());
       fs.writeFileSync(destPath, buf);
+      assertPathInsideRoot(resolvedSkillsRoot, destPath);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return {

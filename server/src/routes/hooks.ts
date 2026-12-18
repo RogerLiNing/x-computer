@@ -2,6 +2,7 @@ import { Router } from 'express';
 import type { AppDatabase } from '../db/database.js';
 import { HookService, type HookPoint, type HookFailureMode, HOOK_POINTS } from '../hooks/HookService.js';
 import { serverLogger } from '../observability/ServerLogger.js';
+import { assertPublicHttpUrl } from '../security/ssrf.js';
 
 export function createHooksRouter(db: AppDatabase): Router {
   const svc = new HookService(db);
@@ -44,6 +45,12 @@ export function createHooksRouter(db: AppDatabase): Router {
       }
       if (!url || typeof url !== 'string' || !url.startsWith('http')) {
         res.status(400).json({ success: false, error: 'url must be a valid HTTP(S) URL' });
+        return;
+      }
+      try {
+        await assertPublicHttpUrl(url);
+      } catch (err) {
+        res.status(400).json({ success: false, error: err instanceof Error ? err.message : 'URL 未通过安全校验' });
         return;
       }
 
@@ -105,6 +112,14 @@ export function createHooksRouter(db: AppDatabase): Router {
       if (url && !url.startsWith('http')) {
         res.status(400).json({ success: false, error: 'url must be a valid HTTP(S) URL' });
         return;
+      }
+      if (url) {
+        try {
+          await assertPublicHttpUrl(url);
+        } catch (err) {
+          res.status(400).json({ success: false, error: err instanceof Error ? err.message : 'URL 未通过安全校验' });
+          return;
+        }
       }
 
       const hook = await svc.updateHook(req.params.id, userId, {

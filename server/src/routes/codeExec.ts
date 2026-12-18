@@ -3,15 +3,20 @@ import type { SandboxShell } from '../tooling/SandboxShell.js';
 import type { UserSandboxManager } from '../tooling/UserSandboxManager.js';
 import type { AppDatabase } from '../db/database.js';
 import type { ChatMessageRow } from '../db/database.js';
+import { resolveSandboxOwnerId } from '../middleware/sandboxOwner.js';
 
 async function getUserShell(
   req: Express.Request,
   defaultShell: SandboxShell,
   manager?: UserSandboxManager,
 ): Promise<SandboxShell> {
-  if (manager && req.userId && req.userId !== 'anonymous') {
-    const sandbox = await manager.getForUser(req.userId);
+  const owner = resolveSandboxOwnerId(req);
+  if (manager && owner) {
+    const sandbox = await manager.getForUser(owner);
     return sandbox.sandboxShell;
+  }
+  if (req.userId === 'anonymous') {
+    throw new Error('匿名会话缺少独立沙箱，请刷新页面后重试');
   }
   return defaultShell;
 }

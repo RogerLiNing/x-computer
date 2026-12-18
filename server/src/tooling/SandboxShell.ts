@@ -37,7 +37,7 @@ const ALLOWED_COMMANDS = new Set([
   'tar', 'gzip', 'gunzip', 'zip', 'unzip',
 ]);
 
-// 直接模式（宿主机）：完整禁止列表（R060 安全加固）
+// 直接模式（宿主机）：完整禁止列表（R060 安全加固）+ 解释器 -c/-e 绕过
 const BLOCKED_PATTERNS_DIRECT: RegExp[] = [
   /sudo/i,
   /su\s/i,
@@ -55,6 +55,11 @@ const BLOCKED_PATTERNS_DIRECT: RegExp[] = [
   /docker/i,
   /kubectl/i,
   /systemctl/i,
+  /\b(python3?|node|nodejs|bash|sh|zsh|dash|perl|ruby|php|lua)\b[^\n;|&]*\s(-[a-zA-Z]*c|--command)\b/i,
+  /\b(node|nodejs)\b[^\n;|&]*\s(-e|--eval)\b/i,
+  /\b(perl|ruby|php)\b[^\n;|&]*\s(-e|--eval)\b/i,
+  /\beval\s*\(/i,
+  /\b(curl|wget)\b[^\n;|&]*\|\s*(ba)?sh\b/i,
 ];
 
 // 容器模式：不限制命令，由容器隔离保证安全，允许在容器内执行任意命令（脚本、docker、/proc、/sys 等）
@@ -225,6 +230,15 @@ export class SandboxShell {
     for (const pattern of patterns) {
       if (pattern.test(command)) {
         throw new Error(`命令被安全策略拦截: ${command}`);
+      }
+    }
+    // Host/direct 模式：首个可执行名必须在白名单内（容器模式不限制，由隔离保证）
+    if (!this.useContainer) {
+      const trimmed = command.trim();
+      const first = trimmed.split(/\s+/)[0] ?? '';
+      const base = path.basename(first.replace(/^["']|["']$/g, ''));
+      if (!base || !ALLOWED_COMMANDS.has(base)) {
+        throw new Error(`命令不在白名单中: ${base || '(empty)'}`);
       }
     }
   }

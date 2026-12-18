@@ -772,24 +772,54 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     recognition.start();
   };
 
-  // Calculator: safe math evaluation
+  // Calculator: 受限表达式求值（仅数字与 + - * / ( ) .），不用 new Function/eval
   const evalCalc = (expr: string): string => {
     try {
-      // Replace common math functions with Math equivalents
-      const sanitized = expr
-        .replace(/\^/g, '**')
-        .replace(/sqrt\(/gi, 'Math.sqrt(')
-        .replace(/sin\(/gi, 'Math.sin(')
-        .replace(/cos\(/gi, 'Math.cos(')
-        .replace(/tan\(/gi, 'Math.tan(')
-        .replace(/log\(/gi, 'Math.log10(')
-        .replace(/ln\(/gi, 'Math.log(')
-        .replace(/pi/gi, 'Math.PI')
-        .replace(/e(?![x])/g, 'Math.E')
-        .replace(/%/g, '/100*');
-      // eslint-disable-next-line no-new-func
-      const result = new Function(`"use strict"; return (${sanitized})`)();
-      if (typeof result !== 'number' || !isFinite(result)) return '';
+      const input = expr.replace(/\s+/g, '');
+      if (!input || !/^[0-9+\-*/().]+$/.test(input)) return '';
+      let i = 0;
+      const peek = () => input[i];
+      const consume = () => input[i++];
+      const parseExpr = (): number => {
+        let v = parseTerm();
+        while (peek() === '+' || peek() === '-') {
+          const op = consume();
+          const r = parseTerm();
+          v = op === '+' ? v + r : v - r;
+        }
+        return v;
+      };
+      const parseTerm = (): number => {
+        let v = parseFactor();
+        while (peek() === '*' || peek() === '/') {
+          const op = consume();
+          const r = parseFactor();
+          if (op === '*') v *= r;
+          else {
+            if (r === 0) throw new Error('div0');
+            v /= r;
+          }
+        }
+        return v;
+      };
+      const parseFactor = (): number => {
+        if (peek() === '+') { consume(); return parseFactor(); }
+        if (peek() === '-') { consume(); return -parseFactor(); }
+        if (peek() === '(') {
+          consume();
+          const v = parseExpr();
+          if (consume() !== ')') throw new Error('paren');
+          return v;
+        }
+        const start = i;
+        while (peek() && /[0-9.]/.test(peek())) consume();
+        if (start === i) throw new Error('num');
+        const n = Number(input.slice(start, i));
+        if (!Number.isFinite(n)) throw new Error('num');
+        return n;
+      };
+      const result = parseExpr();
+      if (i !== input.length || typeof result !== 'number' || !Number.isFinite(result)) return '';
       return Number.isInteger(result) ? String(result) : result.toFixed(6).replace(/\.?0+$/, '');
     } catch {
       return '';

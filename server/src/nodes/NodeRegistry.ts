@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { NodeLabel, NodeMetrics, NodeSpecs } from '../../../shared/src/nodeProtocol.js';
 import type { AppDatabase } from '../db/database.js';
 import { serverLogger } from '../observability/ServerLogger.js';
@@ -68,10 +68,26 @@ export class NodeRegistry {
   /** Consumes the token and registers the node; the returned key is shown once. */
   async enroll(token: string, specs?: NodeSpecs): Promise<Enrollment> {
     await this.ready;
-    const [row] = await this.db.query<TokenRow>('SELECT * FROM x_node_enroll_tokens WHERE token_hash = ?', [hash(token)]);
-    if (!row) throw new Error('注册令牌无效');
-    await this.db.run('DELETE FROM x_node_enroll_tokens WHERE token_hash = ?', [row.token_hash]);
-    if (Number(row.expires_at) < Date.now()) throw new Error('注册令牌已过期，请在 X 里重新生成');
+    const tokenHash = hash(token);
+    const now = Date.now();
+    // 原子消费：DELETE … RETURNING（SQLite）；MySQL 无 RETURNING 时回退为条件删除后不可再读到即视为成功抢占失败
+    let row = await this.db.queryOne<TokenRow>(
+      'DELETE FROM x_node_enroll_tokens WHERE token_hash = ? AND expires_at >= ? RETURNING token_hash, user_id, name, labels_json, expires_at',
+      [tokenHash, now],
+    );
+    if (!row) {
+      // 可能是已过期、已用、或不支持 RETURNING：先查再条件删
+      const existing = await this.db.queryOne<TokenRow>('SELECT * FROM x_node_enroll_tokens WHERE token_hash = ?', [tokenHash]);
+      if (!existing) throw new Error('注册令牌无效');
+      if (Number(existing.expires_at) < now) {
+        await this.db.run('DELETE FROM x_node_enroll_tokens WHERE token_hash = ?', [tokenHash]);
+        throw new Error('注册令牌已过期，请在 X 里重新生成');
+      }
+      await this.db.run('DELETE FROM x_node_enroll_tokens WHERE token_hash = ? AND expires_at >= ?', [tokenHash, now]);
+      const still = await this.db.queryOne<TokenRow>('SELECT token_hash FROM x_node_enroll_tokens WHERE token_hash = ?', [tokenHash]);
+      if (still) throw new Error('注册令牌无效');
+      row = existing;
+    }
     const nodeKey = `xk_${randomBytes(32).toString('base64url')}`;
     const node: NodeRecord = { id: `node-${randomUUID().slice(0, 12)}`, userId: row.user_id, name: row.name, labels: parseJson<NodeLabel[]>(row.labels_json, []), ...(specs ? { specs } : {}), createdAt: Date.now() };
     await this.db.run('INSERT INTO x_nodes (id, user_id, name, labels_json, key_hash, specs_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [node.id, node.userId, node.name, JSON.stringify(node.labels), hash(nodeKey), specs ? JSON.stringify(specs) : null, node.createdAt]);
@@ -81,7 +97,10 @@ export class NodeRegistry {
   async authenticate(nodeId: string, nodeKey: string): Promise<NodeRecord | undefined> {
     await this.ready;
     const [row] = await this.db.query<NodeRow>('SELECT * FROM x_nodes WHERE id = ?', [nodeId]);
-    if (!row || row.key_hash !== hash(nodeKey)) return undefined;
+    if (!row) return undefined;
+    const expected = Buffer.from(row.key_hash, 'utf8');
+    const actual = Buffer.from(hash(nodeKey), 'utf8');
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return undefined;
     return toRecord(row);
   }
 

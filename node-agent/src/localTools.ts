@@ -48,6 +48,26 @@ export const localToolDefinitions: NodeToolDef[] = [
 ];
 
 const str = (value: unknown, fallback = '') => (typeof value === 'string' ? value : fallback);
+
+/** 同步拒绝明显私网/元数据目标（节点侧轻量 SSRF 防护；完整 DNS pin 在服务端）。 */
+function assertPublicHttpUrlSync(urlStr: string): void {
+  let target: URL;
+  try { target = new URL(urlStr); } catch { throw new Error('无效的 URL'); }
+  if (!['http:', 'https:'].includes(target.protocol)) throw new Error('仅允许 HTTP(S) 地址');
+  if (target.username || target.password) throw new Error('URL 不能包含账号密码');
+  const host = target.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata.goog') {
+    throw new Error('禁止访问内网或保留地址');
+  }
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+  if (m) {
+    const a = Number(m[1]), b = Number(m[2]);
+    const privateIp = a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19));
+    if (privateIp) throw new Error('禁止访问内网或保留地址');
+  }
+}
 const secs = (value: unknown, fallback: number, max: number) => Math.min(max, Math.max(1, Number(value) || fallback)) * 1000;
 
 export const localToolHandlers: Record<string, LocalToolHandler> = {
@@ -91,10 +111,30 @@ export const localToolHandlers: Record<string, LocalToolHandler> = {
   http_fetch: async (args, context) => {
     const url = str(args.url);
     if (!/^https?:\/\//i.test(url)) throw new Error('url 须以 http(s):// 开头');
+    assertPublicHttpUrlSync(url);
     const method = str(args.method, 'GET').toUpperCase();
     const headers = args.headers && typeof args.headers === 'object' ? Object.fromEntries(Object.entries(args.headers as Record<string, unknown>).map(([key, value]) => [key, String(value)])) : {};
     const signals = [AbortSignal.timeout(secs(args.timeout_seconds, 30, 300)), ...(context.signal ? [context.signal] : [])];
-    const response = await fetch(url, { method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : str(args.body), signal: AbortSignal.any(signals), redirect: 'follow' });
+    let current = url;
+    let response: Response | undefined;
+    for (let hop = 0; hop <= 5; hop++) {
+      assertPublicHttpUrlSync(current);
+      response = await fetch(current, {
+        method: hop === 0 ? method : 'GET',
+        headers: hop === 0 ? headers : {},
+        body: hop === 0 && method !== 'GET' && method !== 'HEAD' ? str(args.body) : undefined,
+        signal: AbortSignal.any(signals),
+        redirect: 'manual',
+      });
+      if (response.status >= 300 && response.status < 400) {
+        const loc = response.headers.get('location');
+        if (!loc) break;
+        current = new URL(loc, current).href;
+        continue;
+      }
+      break;
+    }
+    if (!response) throw new Error('http_fetch 失败');
     const text = (await response.text()).slice(0, 100_000);
     return { status: response.status, ok: response.ok, contentType: response.headers.get('content-type'), body: text };
   },
