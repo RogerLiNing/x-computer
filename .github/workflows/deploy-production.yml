@@ -10,29 +10,38 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   deploy:
-    name: Build and deploy to frp
-    runs-on: ubuntu-latest
+    name: Build and deploy on frp
+    runs-on: [self-hosted, frp]
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
       - name: Install and build
         run: |
+          node -v
           npm ci
           npm run build
 
-      - name: Deploy to frp
-        env:
-          DEPLOY_HOST: root@220.167.101.123
-          DEPLOY_PATH: /apps/x-computer
-          SSH_PRIVATE_KEY: ${{ secrets.FRP_DEPLOY_SSH_KEY }}
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci-deploy.sh
+      - name: Pack and restart
+        run: |
+          set -euo pipefail
+          PATHS=()
+          for path in server shared frontend workflow-engine node-agent packages scripts docs docker package.json package-lock.json .nvmrc .gitignore README.md; do
+            if [[ -e "$path" ]]; then
+              PATHS+=("$path")
+            fi
+          done
+          tar -czf /tmp/x-computer-deploy.tar.gz \
+            --exclude 'node_modules' \
+            --exclude 'node-agent/dist' \
+            --exclude '.git' \
+            --exclude '*.db' \
+            --exclude '.env' \
+            --exclude 'server/.env' \
+            --exclude 'server/.x-config.json' \
+            --exclude 'scripts/deploy.config.json' \
+            "${PATHS[@]}"
+          DEPLOY_PATH=/apps/x-computer bash scripts/remote-apply.sh

@@ -84,7 +84,7 @@ fi
 if [[ -f docker/sandbox.Dockerfile ]] && command -v docker >/dev/null 2>&1; then
   if ! docker image inspect x-computer-sandbox:latest >/dev/null 2>&1; then
     echo ">>> 构建沙箱镜像 x-computer-sandbox:latest"
-    docker build --build-arg ALPINE_MIRROR=mirrors.aliyun.com -f docker/sandbox.Dockerfile -t x-computer-sandbox:latest .
+    docker build --network=host --build-arg ALPINE_MIRROR=mirrors.aliyun.com -f docker/sandbox.Dockerfile -t x-computer-sandbox:latest .
   fi
 fi
 
