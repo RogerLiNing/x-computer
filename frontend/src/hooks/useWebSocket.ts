@@ -4,6 +4,7 @@ import { useConnectionStore } from '@/store/connectionStore';
 import { useConfigStore } from '@/store/configStore';
 
 import { useAiDocumentStore } from '@/store/aiDocumentStore';
+import { openNotificationLink } from '@/utils/openNotificationLink';
 import { useDigitalHumanStore } from '@/store/digitalHumanStore';
 import { buildComputerContext } from '@/utils/computerContext';
 import { getUserId } from '@/utils/userId';
@@ -139,6 +140,36 @@ export function useWebSocket() {
         });
         break;
 
+      case 'personal_agent_outreach': {
+        const payload = msg.data;
+        if (payload?.id && payload?.title) {
+          cs.addPersonalOutreach(payload);
+          useDigitalHumanStore.getState().setActivity('alert', 6000);
+          window.dispatchEvent(new CustomEvent('x:personal-agent-outreach', { detail: payload }));
+          if (
+            typeof document !== 'undefined' &&
+            document.hidden &&
+            typeof window !== 'undefined' &&
+            'Notification' in window &&
+            window.Notification.permission === 'granted'
+          ) {
+            try {
+              const nativeNotif = new window.Notification(payload.title, {
+                body: String(payload.content ?? '').slice(0, 140),
+              });
+              nativeNotif.onclick = () => {
+                window.focus();
+                if (payload.sessionId) openNotificationLink(`app:chat-session:${payload.sessionId}`);
+                nativeNotif.close();
+              };
+            } catch {
+              // ignore browser notification errors
+            }
+          }
+        }
+        break;
+      }
+
       case 'app_channel':
         cs.notifyAppChannel(msg.data?.appId ?? '', msg.data?.message);
         break;
@@ -148,6 +179,31 @@ export function useWebSocket() {
       case 'node_task_progress':
       case 'node_task_updated':
         window.dispatchEvent(new CustomEvent('x:nodes-changed', { detail: msg }));
+        break;
+
+      case 'qq_channel_message':
+        window.dispatchEvent(new CustomEvent('x:qq-channel-message', { detail: msg.data }));
+        break;
+
+      case 'im_group_created':
+      case 'im_group_updated':
+      case 'im_group_deleted':
+      case 'im_group_message':
+      case 'im_group_decision':
+        window.dispatchEvent(new CustomEvent('x:im-group-event', { detail: msg }));
+        if (msg.type === 'im_group_decision' && msg.data?.groupId) {
+          useDigitalHumanStore.getState().setActivity('alert', 8000);
+          cs.addPersonalOutreach({
+            id: msg.data.decision?.id ?? `gd-${Date.now()}`,
+            kind: 'event_report',
+            priority: 'urgent',
+            title: `⏸️ 群聊「${msg.data.groupTitle ?? '项目群'}」等你拍板`,
+            content: msg.data.decision?.question ?? '有关键决策需要你确认后继续推进',
+            groupId: msg.data.groupId,
+            groupTitle: msg.data.groupTitle,
+            createdAt: Date.now(),
+          });
+        }
         break;
 
       case 'fs_result':

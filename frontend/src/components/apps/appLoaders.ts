@@ -102,6 +102,18 @@ export const APP_LOADERS: Record<BuiltinAppId, AppLoader> = {
     () => import('./NodesApp'),
     (module) => module.NodesApp as ComponentType<AppComponentProps>,
   ),
+  im: component(
+    () => import('./IMApp'),
+    (module) => module.IMApp as ComponentType<AppComponentProps>,
+  ),
+  'im-chat': component(
+    () => import('./BotChatWindowApp'),
+    (module) => module.BotChatWindowApp as ComponentType<AppComponentProps>,
+  ),
+  'im-group-chat': component(
+    () => import('./GroupChatWindowApp'),
+    (module) => module.GroupChatWindowApp as ComponentType<AppComponentProps>,
+  ),
   'system-monitor': component(
     () => import('./SystemMonitorApp'),
     (module) => module.SystemMonitorApp as ComponentType<AppComponentProps>,

@@ -37,6 +37,7 @@ import type { ModelImage } from '../chat/chatService.js';
 import { SEND_TOOLS, SendExecutionDeniedError, type SendTool } from '../tooling/sendApproval.js';
 import { ShellExecutionDeniedError } from '../tooling/shellApproval.js';
 import { getToolLoadingMode } from '../config/defaultConfig.js';
+import { serverLogger } from '../observability/ServerLogger.js';
 import type {ExpertDispatchRunner} from './tools/agent.js';
 
 export interface BackgroundIntentInput {
@@ -526,6 +527,11 @@ export class AgentOrchestrator extends EventEmitter {
   }
 
   /** 按需加载模式下的预置工具（搜索+联网搜索+HTTP请求+HTML/JSON解析+加载），其余工具由 X 通过 capability.load 按需加载 */
+  private static readonly MAX_EMPTY_REPLY_RETRIES = 1;
+  private static readonly EMPTY_REPLY_NUDGE =
+    '上一轮你没有返回任何内容。请直接回答用户，或调用本轮已提供的工具继续；不要调用没有提供给你的工具。';
+  private static readonly EMPTY_REPLY_MESSAGE =
+    '模型这一轮没有给出回复，任务没有完成。可以点「重试」，或换个说法再交办一次。';
   private static readonly ON_DEMAND_BASE_TOOLS = ['x.ask_user', 'capability.search', 'web_search', 'http_request', 'html_parse', 'json_parse', 'capability.load'];
 
   /**
@@ -637,6 +643,7 @@ export class AgentOrchestrator extends EventEmitter {
     await checkpoint();
     let lastContent = '';
     let steps = 0;
+    let emptyReplies = 0;
     const buildToolContext = () =>
       messages
         .filter((message) => message.role === 'tool')
@@ -692,13 +699,25 @@ export class AgentOrchestrator extends EventEmitter {
         return { ...call, id };
       }) };
       lastContent = result.content ?? '';
+      if (!result.toolCalls?.length && !lastContent.trim()) {
+        // 空回复不是完成：先提醒模型重答一次，仍为空则如实告诉用户。
+        emptyReplies += 1;
+        if (emptyReplies <= AgentOrchestrator.MAX_EMPTY_REPLY_RETRIES) {
+          serverLogger.warn('chat/agent', '模型返回空回复，提醒后重试', `runId=${params.runId ?? ''} steps=${steps}`);
+          messages.push({ role: 'system', content: AgentOrchestrator.EMPTY_REPLY_NUDGE });
+          await checkpoint();
+          continue;
+        }
+        serverLogger.warn('chat/agent', '模型连续返回空回复，结束本轮', `runId=${params.runId ?? ''} steps=${steps}`);
+        lastContent = AgentOrchestrator.EMPTY_REPLY_MESSAGE;
+      }
       if (!result.toolCalls?.length) {
         messages.push({ role: 'assistant', content: lastContent });
         await checkpoint();
         signal?.throwIfAborted();
         const finalLoaded = onDemand ? [...loadedToolNames] : undefined;
         return {
-          content: lastContent.trim() || '（无文本回复）',
+          content: lastContent.trim(),
           stopReason: 'completed',
           ...(finalLoaded?.length ? { loadedToolNames: finalLoaded } : {}),
           ...(buildToolContext() ? { toolContext: buildToolContext() } : {}),
@@ -781,7 +800,7 @@ export class AgentOrchestrator extends EventEmitter {
           : { id: tc.id, toolName: tc.name, input: step.toolInput, startedAt: start, runtimeType: 'container', error: '本轮未授权此工具' };
         if (requestedLoadNames.some((name) => blockedTools.has(name))) {
           call.output = {
-            loaded: allowedLoadNames,
+            ...(call.output && typeof call.output === 'object' ? call.output : { loaded: allowedLoadNames }),
             blocked: requestedLoadNames.filter((name) => blockedTools.has(name)),
             message: '本轮文本产物由服务器自动保存。请直接返回完整正文，不要调用 file.write。',
           };
@@ -803,7 +822,8 @@ export class AgentOrchestrator extends EventEmitter {
         });
         await stopBeforeDispatch(toolIndex + 1);
         if (onDemand && tc.name === 'capability.load' && tc.arguments?.names) {
-          const raw = tc.arguments.names;
+          const receipt = call.output as { loaded?: unknown } | undefined;
+          const raw = Array.isArray(receipt?.loaded) ? receipt.loaded : tc.arguments.names;
           const names = Array.isArray(raw)
             ? raw
                 .filter((n): n is string => typeof n === 'string')

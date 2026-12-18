@@ -6,6 +6,7 @@ import { channelInboxId, channelProcessedKey } from '../messaging/channelIdentit
 import type { AppDatabase } from '../db/database.js';
 import { fireSignal } from '../signals/signalService.js';
 import { serverLogger } from '../observability/ServerLogger.js';
+import { broadcastToUser } from '../wsBroadcast.js';
 import type { QQMessagePayload } from './qqService.js';
 import { describeQQMessage, type QQAttachment, type SavedQQAttachment } from './qqAttachments.js';
 
@@ -146,6 +147,19 @@ export async function handleQQMessage(
     text: msg.text,
     timestamp: msg.timestamp,
     isGroup: msg.messageType !== 'private',
+  });
+
+  broadcastToUser(userId, {
+    type: 'qq_channel_message',
+    data: {
+      id,
+      fromId: msg.fromId,
+      fromName: msg.fromName,
+      chatId: msg.chatId,
+      text: msg.text,
+      timestamp: msg.timestamp,
+      isGroup: msg.messageType !== 'private',
+    },
   });
 
   const fromDisplay = msg.fromName || msg.fromId;

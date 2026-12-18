@@ -1,0 +1,757 @@
+/**
+ * WorkGroupService：主脑（主管）拉群管理多 Bot 干活、代答 Bot 疑问、遇决策暂停并 QQ/邮件请示用户的核心引擎。
+ */
+
+import { v4 as uuid } from 'uuid';
+import type { AgentDefinition, TaskLLMConfig } from '../../../shared/src/index.js';
+import type { AppDatabase } from '../db/database.js';
+import { callLLM } from '../chat/chatService.js';
+import { broadcastToUser } from '../wsBroadcast.js';
+import { serverLogger } from '../observability/ServerLogger.js';
+import { loadAgentsFromDb } from '../routes/agents.js';
+import type { PersonalAgentService } from '../personal-agent/PersonalAgentService.js';
+import {
+  IM_WORK_GROUPS_CONFIG_KEY,
+  type GroupMessageType,
+  type GroupSenderKind,
+  type PendingUserDecision,
+  type WorkGroup,
+  type WorkGroupMember,
+  type WorkGroupMessage,
+  type WorkGroupPlanStep,
+} from './types.js';
+
+const MAX_GROUPS_PER_USER = 30;
+const MAX_MESSAGES_PER_GROUP = 120;
+const MAX_QA_ROUNDS_PER_STEP = 2;
+
+const SUPERVISOR_MEMBER: WorkGroupMember = {
+  id: 'supervisor-x',
+  name: 'X 主管',
+  avatar: '🧠',
+  role: '主脑主管',
+  kind: 'supervisor',
+};
+
+const USER_MEMBER: WorkGroupMember = {
+  id: 'user-owner',
+  name: '我',
+  avatar: '🧑‍🚀',
+  role: '决策人',
+  kind: 'user',
+};
+
+const FALLBACK_SPECIALISTS: Array<{
+  id: string;
+  name: string;
+  avatar: string;
+  role: string;
+  systemPrompt: string;
+}> = [
+  {
+    id: 'virtual-researcher',
+    name: '情报调研员',
+    avatar: '🕵️',
+    role: '资料收集与分析',
+    systemPrompt: '你是团队里的情报调研员，负责拆解背景、梳理关键事实与风险点，输出精炼结论。',
+  },
+  {
+    id: 'virtual-builder',
+    name: '方案执行官',
+    avatar: '🛠️',
+    role: '方案设计与执行',
+    systemPrompt: '你是团队里的方案执行官，负责把调研结论转化为可执行方案、步骤或代码草案。',
+  },
+];
+
+export type GroupLLMCallFn = (params: {
+  userId: string;
+  systemPrompt: string;
+  userPrompt: string;
+}) => Promise<string | null>;
+
+export interface WorkGroupServiceOptions {
+  db: AppDatabase;
+  getLLMConfig?: (userId: string) => Promise<TaskLLMConfig | null>;
+  personalAgentService?: PersonalAgentService | null;
+  broadcast?: typeof broadcastToUser;
+  llmCall?: GroupLLMCallFn;
+  now?: () => number;
+}
+
+function extractJson(raw: string | null): Record<string, unknown> | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(candidate.slice(start, end + 1));
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export class WorkGroupService {
+  private readonly db: AppDatabase;
+  private readonly getLLMConfig?: (userId: string) => Promise<TaskLLMConfig | null>;
+  private readonly personalAgentService?: PersonalAgentService | null;
+  private readonly broadcast: typeof broadcastToUser;
+  private readonly customLlmCall?: GroupLLMCallFn;
+  private readonly now: () => number;
+  private readonly activeLoops = new Set<string>();
+
+  constructor(options: WorkGroupServiceOptions) {
+    this.db = options.db;
+    this.getLLMConfig = options.getLLMConfig;
+    this.personalAgentService = options.personalAgentService;
+    this.broadcast = options.broadcast ?? broadcastToUser;
+    this.customLlmCall = options.llmCall;
+    this.now = options.now ?? Date.now;
+  }
+
+  // ── 持久化读写 ─────────────────────────────────────────────────
+
+  async listGroups(userId: string): Promise<WorkGroup[]> {
+    if (!userId || userId === 'anonymous') return [];
+    const raw = await this.db.getConfig(userId, IM_WORK_GROUPS_CONFIG_KEY);
+    if (!raw) return [];
+    try {
+      const arr = JSON.parse(raw) as WorkGroup[];
+      return Array.isArray(arr) ? arr.sort((a, b) => b.updatedAt - a.updatedAt) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async getGroup(userId: string, groupId: string): Promise<WorkGroup | null> {
+    const list = await this.listGroups(userId);
+    return list.find((g) => g.id === groupId) ?? null;
+  }
+
+  async deleteGroup(userId: string, groupId: string): Promise<boolean> {
+    const list = await this.listGroups(userId);
+    const next = list.filter((g) => g.id !== groupId);
+    if (next.length === list.length) return false;
+    await this.db.setConfig(userId, IM_WORK_GROUPS_CONFIG_KEY, JSON.stringify(next));
+    this.broadcast(userId, { type: 'im_group_deleted', data: { groupId } });
+    return true;
+  }
+
+  private async saveGroup(userId: string, group: WorkGroup): Promise<void> {
+    group.messages = group.messages.slice(-MAX_MESSAGES_PER_GROUP);
+    group.updatedAt = this.now();
+    const list = await this.listGroups(userId);
+    const idx = list.findIndex((g) => g.id === group.id);
+    if (idx >= 0) list[idx] = group;
+    else list.unshift(group);
+    const trimmed = list.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_GROUPS_PER_USER);
+    await this.db.setConfig(userId, IM_WORK_GROUPS_CONFIG_KEY, JSON.stringify(trimmed));
+    this.broadcast(userId, {
+      type: 'im_group_updated',
+      data: {
+        id: group.id,
+        title: group.title,
+        status: group.status,
+        pendingDecision: group.pendingDecision,
+        updatedAt: group.updatedAt,
+      },
+    });
+  }
+
+  private async appendMessage(
+    userId: string,
+    group: WorkGroup,
+    msg: Omit<WorkGroupMessage, 'id' | 'groupId' | 'createdAt'>,
+  ): Promise<WorkGroupMessage> {
+    const full: WorkGroupMessage = {
+      ...msg,
+      id: `gm-${uuid().slice(0, 10)}`,
+      groupId: group.id,
+      createdAt: this.now(),
+    };
+    group.messages.push(full);
+    await this.saveGroup(userId, group);
+    this.broadcast(userId, { type: 'im_group_message', data: full });
+    return full;
+  }
+
+  // ── LLM 调用封装 ───────────────────────────────────────────────
+
+  private async invokeLLM(userId: string, systemPrompt: string, userPrompt: string): Promise<string | null> {
+    if (this.customLlmCall) {
+      return this.customLlmCall({ userId, systemPrompt, userPrompt });
+    }
+    if (!this.getLLMConfig) return null;
+    try {
+      const llm = await this.getLLMConfig(userId);
+      if (!llm?.providerId || !llm?.modelId) return null;
+      const reply = await callLLM({
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        providerId: llm.providerId,
+        modelId: llm.modelId,
+        baseUrl: llm.baseUrl,
+        apiKey: llm.apiKey,
+      });
+      return (reply ?? '').trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  // ── 主脑拉群并启动协作 ─────────────────────────────────────────
+
+  async createGroup(
+    userId: string,
+    input: {
+      goal: string;
+      title?: string;
+      botIds?: string[];
+      /** 测试时可传入 true 以同步等待到首个稳定状态（completed / waiting_user） */
+      awaitSettlement?: boolean;
+    },
+  ): Promise<WorkGroup> {
+    const goal = input.goal.trim();
+    if (!goal) throw new Error('任务目标不能为空');
+
+    const userAgents = await loadAgentsFromDb(this.db, userId);
+    let selectedBots: Array<{
+      id: string;
+      name: string;
+      avatar: string;
+      role: string;
+      systemPrompt: string;
+    }> = [];
+
+    if (Array.isArray(input.botIds) && input.botIds.length > 0) {
+      const idSet = new Set(input.botIds);
+      selectedBots = userAgents
+        .filter((a) => idSet.has(a.id))
+        .map((a) => ({
+          id: a.id,
+          name: a.name,
+          avatar: a.avatar || '🤖',
+          role: a.role || 'Bot 好友',
+          systemPrompt: a.systemPrompt,
+        }));
+    }
+
+    if (selectedBots.length === 0 && userAgents.length > 0) {
+      selectedBots = userAgents.slice(0, 3).map((a: AgentDefinition) => ({
+        id: a.id,
+        name: a.name,
+        avatar: a.avatar || '🤖',
+        role: a.role || 'Bot 好友',
+        systemPrompt: a.systemPrompt,
+      }));
+    }
+
+    if (selectedBots.length === 0) {
+      selectedBots = FALLBACK_SPECIALISTS;
+    }
+
+    const now = this.now();
+    const title = (input.title?.trim() || `项目群 · ${goal.slice(0, 18)}`).slice(0, 40);
+    const members: WorkGroupMember[] = [
+      SUPERVISOR_MEMBER,
+      USER_MEMBER,
+      ...selectedBots.map((b) => ({
+        id: b.id,
+        name: b.name,
+        avatar: b.avatar,
+        role: b.role,
+        kind: 'bot' as const,
+      })),
+    ];
+
+    const plan = await this.planTasksWithSupervisor(userId, goal, selectedBots);
+
+    const group: WorkGroup = {
+      id: `grp-${uuid().slice(0, 10)}`,
+      userId,
+      title,
+      goal,
+      status: 'running',
+      members,
+      plan,
+      messages: [],
+      pendingDecision: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await this.saveGroup(userId, group);
+    this.broadcast(userId, { type: 'im_group_created', data: group });
+
+    await this.appendMessage(userId, group, {
+      senderId: 'system',
+      senderName: '系统',
+      senderAvatar: '📢',
+      senderKind: 'system',
+      type: 'chat',
+      content: `🧠 X 主管 创建了群聊「${title}」，邀请了 ${selectedBots.map((b) => `${b.avatar} ${b.name}`).join('、')} 加入协作。`,
+    });
+
+    const assignText = [
+      `大家好，本次任务目标：**${goal}**`,
+      '',
+      '分工安排如下：',
+      ...plan.map((s, idx) => `${idx + 1}. @${s.botName}（${s.botRole}）：${s.task}`),
+      '',
+      '执行中遇到细节问题随时在群里问我；如果涉及关键决策需要老板拍板，我会暂停并通知老板。开始干活！',
+    ].join('\n');
+
+    await this.appendMessage(userId, group, {
+      senderId: SUPERVISOR_MEMBER.id,
+      senderName: SUPERVISOR_MEMBER.name,
+      senderAvatar: SUPERVISOR_MEMBER.avatar,
+      senderKind: 'supervisor',
+      type: 'assignment',
+      content: assignText,
+    });
+
+    const loopPromise = this.runGroupLoop(userId, group.id);
+    if (input.awaitSettlement) {
+      await loopPromise;
+      return (await this.getGroup(userId, group.id)) ?? group;
+    }
+    void loopPromise.catch((err) => {
+      serverLogger.warn('im-groups', '群协作循环异常', err instanceof Error ? err.message : String(err));
+    });
+    return group;
+  }
+
+  /** 用户在群里发言或拍板决策：若群正处于 waiting_user，立即恢复执行 */
+  async postUserReply(
+    userId: string,
+    groupId: string,
+    content: string,
+    options?: { awaitSettlement?: boolean },
+  ): Promise<WorkGroup> {
+    const text = content.trim();
+    if (!text) throw new Error('回复内容不能为空');
+    const group = await this.getGroup(userId, groupId);
+    if (!group) throw new Error('群聊不存在');
+
+    const wasWaiting = group.status === 'waiting_user' && group.pendingDecision !== null;
+    await this.appendMessage(userId, group, {
+      senderId: USER_MEMBER.id,
+      senderName: USER_MEMBER.name,
+      senderAvatar: USER_MEMBER.avatar,
+      senderKind: 'user',
+      type: wasWaiting ? 'user_decision' : 'chat',
+      content: text,
+    });
+
+    if (wasWaiting) {
+      const pausedStep = group.plan.find((s) => s.id === group.pendingDecision?.stepId) ??
+        group.plan.find((s) => s.status === 'waiting_user');
+      if (pausedStep) pausedStep.status = 'pending';
+      group.pendingDecision = null;
+      group.status = 'running';
+      await this.saveGroup(userId, group);
+
+      await this.appendMessage(userId, group, {
+        senderId: SUPERVISOR_MEMBER.id,
+        senderName: SUPERVISOR_MEMBER.name,
+        senderAvatar: SUPERVISOR_MEMBER.avatar,
+        senderKind: 'supervisor',
+        type: 'supervisor_answer',
+        content: `收到你的决定：「${text}」。已同步给群里各位，我们马上继续推进！`,
+      });
+
+      const loopPromise = this.runGroupLoop(userId, group.id);
+      if (options?.awaitSettlement) {
+        await loopPromise;
+        return (await this.getGroup(userId, group.id)) ?? group;
+      }
+      void loopPromise;
+    } else if (group.status === 'completed') {
+      // 群已完成后用户追加指示：主管回应并可视需要继续
+      const reply =
+        (await this.invokeLLM(
+          userId,
+          '你是群里的 X 主管，刚带队完成了任务。用户刚刚在群里补充了一句话，请简短自然地回应并说明下一步建议（100字以内）。',
+          `任务目标：${group.goal}\n用户新消息：${text}`,
+        )) || `收到你的补充：「${text}」，如果需要我重新派发给群里的 Bot 调整，随时告诉我！`;
+      await this.appendMessage(userId, group, {
+        senderId: SUPERVISOR_MEMBER.id,
+        senderName: SUPERVISOR_MEMBER.name,
+        senderAvatar: SUPERVISOR_MEMBER.avatar,
+        senderKind: 'supervisor',
+        type: 'chat',
+        content: reply,
+      });
+    }
+
+    return (await this.getGroup(userId, group.id)) ?? group;
+  }
+
+  // ── 核心群聊推进循环 ───────────────────────────────────────────
+
+  private async planTasksWithSupervisor(
+    userId: string,
+    goal: string,
+    bots: Array<{ id: string; name: string; avatar: string; role: string; systemPrompt: string }>,
+  ): Promise<WorkGroupPlanStep[]> {
+    const fallback: WorkGroupPlanStep[] = bots.map((b, i) => ({
+      id: `step-${i + 1}`,
+      botId: b.id,
+      botName: b.name,
+      botAvatar: b.avatar,
+      botRole: b.role,
+      systemPrompt: b.systemPrompt,
+      task:
+        bots.length === 1
+          ? `围绕「${goal}」输出完整方案与可执行结果`
+          : i === 0
+            ? `围绕「${goal}」完成前期调研、需求拆解与关键要点整理`
+            : `基于前面同事的产出，围绕「${goal}」完成深化设计/执行交付`,
+      status: 'pending',
+      qaRounds: 0,
+    }));
+
+    const raw = await this.invokeLLM(
+      userId,
+      `你是 X 主管，正在给群里的 Bot 团队分工。只返回一个 JSON 对象：
+{"steps": [{"botId": "成员id", "task": "清晰具体的子任务（15~60字）"}]}
+按执行先后顺序列出每个成员的任务，确保覆盖所有提供的成员。`,
+      `总目标：${goal}\n群成员：${JSON.stringify(bots.map((b) => ({ id: b.id, name: b.name, role: b.role })))}`,
+    );
+    const parsed = extractJson(raw);
+    if (!parsed || !Array.isArray(parsed.steps) || parsed.steps.length === 0) return fallback;
+
+    const botMap = new Map(bots.map((b) => [b.id, b]));
+    const planned: WorkGroupPlanStep[] = [];
+    for (let i = 0; i < parsed.steps.length; i++) {
+      const s = parsed.steps[i] as Record<string, unknown>;
+      const bot = typeof s?.botId === 'string' ? botMap.get(s.botId) : undefined;
+      const task = typeof s?.task === 'string' ? s.task.trim() : '';
+      if (!bot || !task) continue;
+      planned.push({
+        id: `step-${planned.length + 1}`,
+        botId: bot.id,
+        botName: bot.name,
+        botAvatar: bot.avatar,
+        botRole: bot.role,
+        systemPrompt: bot.systemPrompt,
+        task,
+        status: 'pending',
+        qaRounds: 0,
+      });
+    }
+    return planned.length > 0 ? planned : fallback;
+  }
+
+  private formatTranscript(group: WorkGroup): string {
+    return group.messages
+      .slice(-16)
+      .map((m) => `[${m.senderName}]: ${m.content}`)
+      .join('\n');
+  }
+
+  private async runGroupLoop(userId: string, groupId: string): Promise<void> {
+    if (this.activeLoops.has(groupId)) return;
+    this.activeLoops.add(groupId);
+    try {
+      while (true) {
+        const group = await this.getGroup(userId, groupId);
+        if (!group || group.status !== 'running') return;
+
+        const nextStep = group.plan.find((s) => s.status === 'pending');
+        if (!nextStep) {
+          await this.finalizeGroup(userId, group);
+          return;
+        }
+
+        nextStep.status = 'running';
+        await this.saveGroup(userId, group);
+
+        const botOutcome = await this.executeBotStep(userId, group, nextStep);
+
+        if (botOutcome.status === 'done') {
+          nextStep.status = 'done';
+          nextStep.output = botOutcome.message;
+          await this.appendMessage(userId, group, {
+            senderId: nextStep.botId,
+            senderName: nextStep.botName,
+            senderAvatar: nextStep.botAvatar,
+            senderKind: 'bot',
+            type: 'deliverable',
+            content: botOutcome.message,
+          });
+          continue;
+        }
+
+        if (botOutcome.status === 'ask_supervisor' && nextStep.qaRounds < MAX_QA_ROUNDS_PER_STEP) {
+          nextStep.qaRounds += 1;
+          const question = botOutcome.question || botOutcome.message;
+          await this.appendMessage(userId, group, {
+            senderId: nextStep.botId,
+            senderName: nextStep.botName,
+            senderAvatar: nextStep.botAvatar,
+            senderKind: 'bot',
+            type: 'question_to_supervisor',
+            targetMemberId: SUPERVISOR_MEMBER.id,
+            content: `@X 主管 ${question}`,
+          });
+
+          const supReply = await this.askSupervisorToHandleQuestion(userId, group, nextStep, question);
+          if (supReply.action === 'answer') {
+            await this.appendMessage(userId, group, {
+              senderId: SUPERVISOR_MEMBER.id,
+              senderName: SUPERVISOR_MEMBER.name,
+              senderAvatar: SUPERVISOR_MEMBER.avatar,
+              senderKind: 'supervisor',
+              type: 'supervisor_answer',
+              targetMemberId: nextStep.botId,
+              content: `@${nextStep.botName} ${supReply.answer}`,
+            });
+            // 回答后重置为 pending，让该 Bot 带着主管解答继续完成任务
+            nextStep.status = 'pending';
+            await this.saveGroup(userId, group);
+            continue;
+          } else {
+            // 主管判定必须请示用户决策
+            await this.pauseForUserDecision(userId, group, nextStep, {
+              question: supReply.userQuestion || question,
+              options: supReply.options,
+              context: supReply.reason,
+            });
+            return;
+          }
+        }
+
+        // Bot 直接请求用户决策，或 Q&A 达到上限仍需用户拍板
+        await this.pauseForUserDecision(userId, group, nextStep, {
+          question: botOutcome.question || botOutcome.message,
+          options: botOutcome.options,
+        });
+        return;
+      }
+    } catch (err) {
+      const group = await this.getGroup(userId, groupId);
+      if (group) {
+        group.status = 'failed';
+        await this.appendMessage(userId, group, {
+          senderId: 'system',
+          senderName: '系统',
+          senderAvatar: '⚠️',
+          senderKind: 'system',
+          type: 'chat',
+          content: `群协作中断：${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    } finally {
+      this.activeLoops.delete(groupId);
+    }
+  }
+
+  private async executeBotStep(
+    userId: string,
+    group: WorkGroup,
+    step: WorkGroupPlanStep,
+  ): Promise<{
+    status: 'done' | 'ask_supervisor' | 'need_user_decision';
+    message: string;
+    question?: string;
+    options?: string[];
+  }> {
+    const raw = await this.invokeLLM(
+      userId,
+      `${step.systemPrompt}
+
+你正在一个多人协作群里执行 X 主管分配的任务。
+请严格只返回一个 JSON 对象：
+- 如果你能直接完成任务：{"status":"done","message":"你的详细交付内容"}
+- 如果你对技术方案、分工范围或执行细节有疑问，想先问 X 主管：{"status":"ask_supervisor","question":"你想问主管的具体问题","message":"简述卡点"}
+- 如果遇到必须由老板（用户）拍板的商业/预算/对外发布/二选一关键决策：{"status":"need_user_decision","question":"需要老板决策的清晰问题","options":["选项A","选项B"],"message":"说明背景"}
+
+注意：普通可执行细节尽量直接完成或问主管，只有真正需要用户做主时才返回 need_user_decision。`,
+      `总目标：${group.goal}\n你的子任务：${step.task}\n群聊上下文：\n${this.formatTranscript(group)}`,
+    );
+
+    const parsed = extractJson(raw);
+    if (parsed) {
+      const status =
+        parsed.status === 'ask_supervisor' || parsed.status === 'need_user_decision'
+          ? parsed.status
+          : 'done';
+      const message =
+        typeof parsed.message === 'string' && parsed.message.trim()
+          ? parsed.message.trim()
+          : typeof parsed.question === 'string'
+            ? parsed.question.trim()
+            : `已完成「${step.task}」。`;
+      const question = typeof parsed.question === 'string' ? parsed.question.trim() : undefined;
+      const options = Array.isArray(parsed.options)
+        ? parsed.options.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 5)
+        : undefined;
+      return { status, message, question, options };
+    }
+
+    // 无 LLM 时的兜底输出
+    return {
+      status: 'done',
+      message: raw?.trim() || `我已完成「${step.task}」的初步整理，核心要点已同步在群内供下一步衔接。`,
+    };
+  }
+
+  private async askSupervisorToHandleQuestion(
+    userId: string,
+    group: WorkGroup,
+    step: WorkGroupPlanStep,
+    question: string,
+  ): Promise<{
+    action: 'answer' | 'escalate_to_user';
+    answer?: string;
+    userQuestion?: string;
+    options?: string[];
+    reason?: string;
+  }> {
+    const raw = await this.invokeLLM(
+      userId,
+      `你是群里的 X 主管（项目经理）。你的下属 Bot 刚刚在群里向你提问。
+判断原则：
+1. 如果是执行细节、格式规范、常规取舍，请你直接给出明确答复让 Bot 继续干活（不要动不动打扰老板）；
+2. 如果涉及预算、对外发送/发布、账号权限、核心业务方向二选一等必须老板拍板的事，则升级请示老板。
+
+严格只返回 JSON：
+- 直接回答：{"action":"answer","answer":"给 Bot 的明确指示与回答"}
+- 升级问老板：{"action":"escalate_to_user","userQuestion":"向老板请示的精炼问题","options":["建议方案A","建议方案B"],"reason":"为什么需要老板拍板"}`,
+      `总目标：${group.goal}\n提问成员：${step.botName}（${step.botRole}）\n问题：${question}\n群聊记录：\n${this.formatTranscript(group)}`,
+    );
+
+    const parsed = extractJson(raw);
+    if (parsed?.action === 'escalate_to_user') {
+      return {
+        action: 'escalate_to_user',
+        userQuestion: typeof parsed.userQuestion === 'string' ? parsed.userQuestion.trim() : question,
+        options: Array.isArray(parsed.options)
+          ? parsed.options.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 5)
+          : undefined,
+        reason: typeof parsed.reason === 'string' ? parsed.reason.trim() : undefined,
+      };
+    }
+
+    return {
+      action: 'answer',
+      answer:
+        (typeof parsed?.answer === 'string' && parsed.answer.trim()) ||
+        raw?.trim() ||
+        '按常规最佳实践推进即可，先输出一版完整草案发到群里。',
+    };
+  }
+
+  private async pauseForUserDecision(
+    userId: string,
+    group: WorkGroup,
+    step: WorkGroupPlanStep,
+    params: { question: string; options?: string[]; context?: string },
+  ): Promise<void> {
+    step.status = 'waiting_user';
+    group.status = 'waiting_user';
+
+    const decisionId = `dec-${uuid().slice(0, 10)}`;
+    const optionsLine =
+      params.options && params.options.length > 0
+        ? `\n\n备选方案：\n${params.options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`
+        : '';
+    const notifyBody = `群聊「${group.title}」在执行「${step.task}」时需要你拍板：\n\n${params.question}${optionsLine}\n\n请回到桌面「好友 → ${group.title}」群聊中回复你的决定，回复后团队会自动继续干活。`;
+
+    // 通过 PersonalAgentService 立即走紧急优先级触达用户（桌面 + QQ + 邮件 + Telegram + WhatsApp）
+    let notifiedChannels: string[] = ['web_group'];
+    if (this.personalAgentService) {
+      try {
+        const record = await this.personalAgentService.notifyEvent({
+          userId,
+          title: `⏸️ 需要你拍板：${group.title}`,
+          body: notifyBody,
+          priority: 'urgent',
+          source: 'work_group_decision',
+          dedupeKey: `group-decision:${decisionId}`,
+        });
+        if (record?.channelsDelivered?.length) {
+          notifiedChannels = Array.from(new Set(['web_group', ...record.channelsDelivered]));
+        }
+      } catch (err) {
+        serverLogger.warn('im-groups', '外渠请示用户失败', err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    const pending: PendingUserDecision = {
+      id: decisionId,
+      stepId: step.id,
+      question: params.question,
+      context: params.context,
+      options: params.options,
+      askedByBotId: step.botId,
+      askedByBotName: step.botName,
+      notifiedChannels,
+      createdAt: this.now(),
+    };
+    group.pendingDecision = pending;
+
+    await this.appendMessage(userId, group, {
+      senderId: SUPERVISOR_MEMBER.id,
+      senderName: SUPERVISOR_MEMBER.name,
+      senderAvatar: SUPERVISOR_MEMBER.avatar,
+      senderKind: 'supervisor',
+      type: 'decision_request',
+      options: params.options,
+      content: `⏸️ @我 这个节点需要你拍板才能继续：\n\n**${params.question}**${
+        params.context ? `\n\n背景：${params.context}` : ''
+      }\n\n（已同步通过 ${notifiedChannels.join(' / ')} 通知你，在下方回复或点击选项后我们将立即恢复推进）`,
+    });
+
+    this.broadcast(userId, {
+      type: 'im_group_decision',
+      data: {
+        groupId: group.id,
+        groupTitle: group.title,
+        decision: pending,
+      },
+    });
+  }
+
+  private async finalizeGroup(userId: string, group: WorkGroup): Promise<void> {
+    const deliverables = group.plan
+      .map((s) => `- **${s.botName}（${s.botRole}）**：${(s.output || '已完成').slice(0, 260)}`)
+      .join('\n');
+
+    const summary =
+      (await this.invokeLLM(
+        userId,
+        '你是群里的 X 主管。所有 Bot 成员已经完成各自任务，请用 150~260 字给老板写一份清晰、有条理的最终汇报总结。',
+        `总目标：${group.goal}\n各成员交付：\n${deliverables}`,
+      )) || `本次任务「${group.goal}」已全部完成！\n\n各成员交付汇总：\n${deliverables}`;
+
+    group.status = 'completed';
+    group.pendingDecision = null;
+    await this.appendMessage(userId, group, {
+      senderId: SUPERVISOR_MEMBER.id,
+      senderName: SUPERVISOR_MEMBER.name,
+      senderAvatar: SUPERVISOR_MEMBER.avatar,
+      senderKind: 'supervisor',
+      type: 'summary',
+      content: `✅ **任务全部完成 · 主管总结**\n\n${summary}`,
+    });
+
+    if (this.personalAgentService) {
+      void this.personalAgentService.notifyEvent({
+        userId,
+        title: `✅ 群任务已完成：${group.title}`,
+        body: summary.slice(0, 600),
+        priority: 'normal',
+        source: 'work_group_completed',
+        dedupeKey: `group-done:${group.id}`,
+      });
+    }
+  }
+}

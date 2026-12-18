@@ -938,7 +938,9 @@ export class ToolExecutor {
       async (input, ctx) => {
         const q = String(input.query ?? '').trim();
         if (!q) return { matches: [], message: 'query 为空' };
-        const builtin = this.listTools(ctx?.userId).map((t) => ({ name: t.name, description: t.description ?? '' }));
+        const builtinAll = this.listTools(ctx?.userId).map((t) => ({ name: t.name, description: t.description ?? '' }));
+        const offered = offeredToolFilter(builtinAll.map((t) => t.name), ctx?.scheduledToolNames);
+        const builtin = builtinAll.filter((t) => offered(t.name));
         const fromCapabilities = listAllCapabilities(builtin);
         const skills = getModelVisibleSkills((ctx as { userId?: string })?.userId).map((s) => ({
           name: s.name,
@@ -965,7 +967,7 @@ export class ToolExecutor {
             const storedHash = await store.getStoredContentHash();
             if (storedHash === contentHash(all)) {
               const queryVector = await callEmbedding(q, vecConfig);
-              const matches = await store.search(queryVector, 40);
+              const matches = (await store.search(queryVector, 40)).filter((m) => offered(m.name));
               return {
                 matches: matches.map((m) => ({ name: m.name, description: (m.description ?? '').slice(0, 120) })),
                 total: matches.length,
@@ -1017,10 +1019,10 @@ export class ToolExecutor {
         ],
         requiredPermissions: [],
       },
-      async (input) => {
+      async (input, ctx) => {
         const raw = input.names;
         const names = Array.isArray(raw) ? raw.filter((n): n is string => typeof n === 'string').map((n) => n.trim()).filter(Boolean) : [];
-        return { loaded: names, message: `已加载 ${names.length} 个工具，下一轮可使用` };
+        return describeToolLoad(names, ctx?.scheduledToolNames);
       },
     );
 
@@ -3538,4 +3540,27 @@ git clone https://${hostname}/${skillName}.git
     const ms = min + Math.random() * (max - min);
     return new Promise((r) => setTimeout(r, ms));
   }
+}
+
+/**
+ * 按需加载时只推荐本次运行真正能用的工具。
+ * available 为空表示调用方没有限定范围；非工具条目（Skill、扩展能力）不受影响。
+ */
+function offeredToolFilter(knownToolNames: string[], available: string[] | undefined): (name: string) => boolean {
+  if (!available) return () => true;
+  const known = new Set(knownToolNames);
+  const allowed = new Set(available);
+  return (name) => !known.has(name) || allowed.has(name);
+}
+
+/** capability.load 的回执：如实区分已加载与当前不可用的工具，避免模型去调用一个没有提供的工具。 */
+export function describeToolLoad(names: string[], available: string[] | undefined): { loaded: string[]; unavailable: string[]; message: string } {
+  const allowed = available ? new Set(available) : null;
+  const loaded = allowed ? names.filter((name) => allowed.has(name)) : names;
+  const unavailable = allowed ? names.filter((name) => !allowed.has(name)) : [];
+  const parts = [`已加载 ${loaded.length} 个工具，下一轮可使用`];
+  if (unavailable.length) {
+    parts.push(`以下工具在当前套餐或本次任务中不可用，不要调用：${unavailable.join('、')}。请用 capability.search 找可用的替代工具。`);
+  }
+  return { loaded, unavailable, message: parts.join('。') };
 }

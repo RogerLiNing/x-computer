@@ -2,6 +2,20 @@ import { create } from 'zustand';
 import type { Notification } from '@shared/index';
 import { api } from '@/utils/api';
 
+export interface PersonalOutreachToast {
+  id: string;
+  kind: 'follow_up' | 'morning_briefing' | 'evening_review' | 'event_report' | 'idle_care';
+  priority: 'low' | 'normal' | 'urgent';
+  title: string;
+  content: string;
+  sessionId?: string;
+  groupId?: string;
+  groupTitle?: string;
+  followUpId?: string;
+  channelsDelivered?: string[];
+  createdAt: number;
+}
+
 interface ConnectionStore {
   // Connection
   connected: boolean;
@@ -27,6 +41,11 @@ interface ConnectionStore {
   setXProactiveMessages: (list: Array<{ id: string; content: string; type: string; createdAt: number; read?: boolean }>) => void;
   /** 用户点击已读或 X 标记后调用，本地置为已读并请求后端 */
   markXProactiveRead: (id: string) => void;
+
+  // Personal Agent 主动找用户的可交互卡片
+  personalOutreachToasts: PersonalOutreachToast[];
+  addPersonalOutreach: (item: PersonalOutreachToast) => void;
+  dismissPersonalOutreach: (id: string) => void;
 
   // 工具定义（用于界面显示描述名称，如「生成图片」「编辑图片」）
   tools: Array<{ name: string; displayName?: string }>;
@@ -91,6 +110,20 @@ export const useConnectionStore = create<ConnectionStore>((set, get) => ({
     }));
     api.markXProactiveMessageRead(id).catch(() => {});
   },
+
+  // -- Personal Agent Outreach --
+  personalOutreachToasts: [],
+  addPersonalOutreach: (item) =>
+    set((s) => ({
+      personalOutreachToasts: [
+        item,
+        ...s.personalOutreachToasts.filter((x) => x.id !== item.id),
+      ].slice(0, 5),
+    })),
+  dismissPersonalOutreach: (id) =>
+    set((s) => ({
+      personalOutreachToasts: s.personalOutreachToasts.filter((x) => x.id !== id),
+    })),
 
   // -- Tools --
   tools: [],

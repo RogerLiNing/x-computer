@@ -30,6 +30,7 @@ import {
   Shield,
   Puzzle,
   Server,
+  Users,
   Trash2,
   Pencil,
   X,
@@ -63,6 +64,7 @@ const ICON_MAP: Record<string, LucideIcon> = {
   Shield,
   Puzzle,
   Server,
+  Users,
 };
 
 const GRID_COLS = 6;

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Folder, File, ChevronRight, ArrowUp, Home, HardDrive,
   Trash2, Search, RefreshCw, Edit, FolderPlus, FilePlus,
@@ -11,6 +11,7 @@ import { api } from '@/utils/api';
 import { useDesktopStore } from '@/store/desktopStore';
 import { useConnectionStore } from '@/store/connectionStore';
 import { useConfigStore } from '@/store/configStore';
+import { collectDroppedFiles, isExternalFileDrag, uploadDroppedFiles } from '@/utils/dropUpload';
 interface FileEntry {
   name: string;
   type: 'file' | 'directory';
@@ -33,6 +34,10 @@ export function FileManagerApp({ windowId, metadata }: Props) {
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [dragOverList, setDragOverList] = useState(false);
+  const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
+  const [uploadingHint, setUploadingHint] = useState<string | null>(null);
+  const dragDepthRef = useRef(0);
   const [newItemMode, setNewItemMode] = useState<'file' | 'folder' | null>(null);
   const [newItemName, setNewItemName] = useState('');
   type SortKey = 'name' | 'size' | 'modified' | 'created';
@@ -196,21 +201,51 @@ export function FileManagerApp({ windowId, metadata }: Props) {
     }
   };
 
+  const uploadItemsToDir = useCallback(
+    async (items: Awaited<ReturnType<typeof collectDroppedFiles>>, targetDir: string) => {
+      if (!items.length) return;
+      setUploadingHint(`正在上传 ${items.length} 个文件…`);
+      try {
+        const res = await uploadDroppedFiles(items, targetDir, (done, total, name) => {
+          if (done < total) setUploadingHint(`正在上传 (${done + 1}/${total}) ${name}`);
+        });
+        if (res.uploaded.length > 0) {
+          addNotification({
+            type: 'info',
+            title: '上传成功',
+            message: `已上传 ${res.uploaded.length} 个文件到 ${targetDir || '/'}`,
+          });
+          loadFiles(currentPath);
+          if (targetDir === '桌面' || targetDir.startsWith('桌面/') || currentPath.startsWith('/桌面')) {
+            window.dispatchEvent(new Event('x:desktop-files-changed'));
+          }
+        }
+        if (res.failed.length > 0) {
+          addNotification({
+            type: 'error',
+            title: '部分文件上传失败',
+            message: res.failed.map((f) => `${f.name}: ${f.error}`).join('；'),
+          });
+        }
+      } finally {
+        setUploadingHint(null);
+      }
+    },
+    [addNotification, currentPath, loadFiles],
+  );
+
   const handleUpload = async () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.multiple = false;
+    input.multiple = true;
     input.onchange = async (e) => {
-      const file = (e.target as HTMLInputElement).files?.[0];
-      if (!file) return;
-      const targetPath = currentPath === '/' ? file.name : `${currentPath}/${file.name}`;
-      try {
-        await api.uploadFile(file, targetPath);
-        addNotification({ type: 'info', title: '上传成功', message: `${file.name} 已上传到 ${targetPath}` });
-        loadFiles(currentPath);
-      } catch (err: any) {
-        addNotification({ type: 'error', title: '上传失败', message: err.message });
-      }
+      const fileList = Array.from((e.target as HTMLInputElement).files ?? []);
+      if (!fileList.length) return;
+      const targetDir = currentPath === '/' ? '' : currentPath.replace(/^\/+/, '');
+      await uploadItemsToDir(
+        fileList.map((file) => ({ file, relativePath: file.name })),
+        targetDir,
+      );
     };
     input.click();
   };
@@ -364,8 +399,53 @@ export function FileManagerApp({ windowId, metadata }: Props) {
         </div>
       </div>
 
-      {/* File list */}
-      <div className="flex-1 overflow-auto p-2">
+      {/* File list (supports dragging files/folders from host OS into current directory or onto any subfolder) */}
+      <div
+        className="flex-1 overflow-auto p-2 relative"
+        onDragEnter={(e) => {
+          if (!isExternalFileDrag(e.dataTransfer)) return;
+          e.stopPropagation();
+          dragDepthRef.current += 1;
+          setDragOverList(true);
+        }}
+        onDragOver={(e) => {
+          if (!isExternalFileDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'copy';
+        }}
+        onDragLeave={(e) => {
+          if (!isExternalFileDrag(e.dataTransfer)) return;
+          e.stopPropagation();
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) {
+            setDragOverList(false);
+            setDragOverFolder(null);
+          }
+        }}
+        onDrop={async (e) => {
+          if (!isExternalFileDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          dragDepthRef.current = 0;
+          setDragOverList(false);
+          setDragOverFolder(null);
+          const items = await collectDroppedFiles(e.dataTransfer);
+          const targetDir = currentPath === '/' ? '' : currentPath.replace(/^\/+/, '');
+          await uploadItemsToDir(items, targetDir);
+        }}
+      >
+        {(dragOverList || uploadingHint) && (
+          <div className="pointer-events-none sticky top-2 z-20 mx-2 mb-2 px-4 py-2.5 rounded-xl border-2 border-dashed border-sky-400/70 bg-sky-500/15 backdrop-blur-md flex items-center justify-center gap-2 text-xs text-sky-100">
+            <Upload size={14} className="text-sky-300" />
+            <span>
+              {uploadingHint ||
+                (dragOverFolder
+                  ? `松手上传到子文件夹「${dragOverFolder}」`
+                  : `松手上传到当前目录「${currentPath}」（支持多文件与文件夹）`)}
+            </span>
+          </div>
+        )}
         {error ? (
           <div className="text-center py-12 text-red-400/80 text-xs">
             <p>加载失败: {error}</p>
@@ -443,8 +523,34 @@ export function FileManagerApp({ windowId, metadata }: Props) {
               <div
                 key={file.name}
                 className={`flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer transition-colors group ${
-                  selectedFiles.has(file.name) ? 'bg-desktop-highlight/10' : 'hover:bg-white/5'
+                  file.type === 'directory' && dragOverFolder === file.name
+                    ? 'bg-sky-500/20 ring-1 ring-sky-400/60'
+                    : selectedFiles.has(file.name)
+                      ? 'bg-desktop-highlight/10'
+                      : 'hover:bg-white/5'
                 }`}
+                onDragOver={(e) => {
+                  if (file.type === 'directory' && isExternalFileDrag(e.dataTransfer)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragOverFolder(file.name);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverFolder === file.name) setDragOverFolder(null);
+                }}
+                onDrop={async (e) => {
+                  if (file.type !== 'directory' || !isExternalFileDrag(e.dataTransfer)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  dragDepthRef.current = 0;
+                  setDragOverList(false);
+                  setDragOverFolder(null);
+                  const items = await collectDroppedFiles(e.dataTransfer);
+                  const base = currentPath === '/' ? '' : currentPath.replace(/^\/+/, '');
+                  const subDir = base ? `${base}/${file.name}` : file.name;
+                  await uploadItemsToDir(items, subDir);
+                }}
                 onClick={() => setSelectedFiles(new Set([file.name]))}
                 onDoubleClick={() => {
                   if (file.type === 'directory') navigateTo(file.name);

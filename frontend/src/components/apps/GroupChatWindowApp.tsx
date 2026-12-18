@@ -1,0 +1,325 @@
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '@/utils/api';
+import { MarkdownContent } from '@/components/shared';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Loader2,
+  Send,
+  Users,
+} from 'lucide-react';
+
+type WorkGroupData = Awaited<ReturnType<typeof api.listWorkGroups>>['groups'][number];
+
+interface Props {
+  windowId: string;
+  metadata?: Record<string, unknown>;
+}
+
+const MSG_TYPE_BADGE: Record<string, { label: string; cls: string }> = {
+  assignment: { label: '主管分工', cls: 'bg-sky-500/20 text-sky-300' },
+  question_to_supervisor: { label: '提问主管', cls: 'bg-purple-500/20 text-purple-300' },
+  supervisor_answer: { label: '主管解答', cls: 'bg-indigo-500/20 text-indigo-300' },
+  decision_request: { label: '等你拍板', cls: 'bg-amber-500/25 text-amber-200' },
+  user_decision: { label: '老板拍板', cls: 'bg-emerald-500/25 text-emerald-200' },
+  deliverable: { label: '阶段交付', cls: 'bg-teal-500/20 text-teal-200' },
+  summary: { label: '结项总结', cls: 'bg-emerald-500/25 text-emerald-200' },
+};
+
+const STEP_STATUS_ICON: Record<string, ReactNode> = {
+  pending: <Clock size={12} className="text-desktop-muted shrink-0" />,
+  running: <Loader2 size={12} className="text-sky-400 animate-spin shrink-0" />,
+  waiting_user: <AlertCircle size={12} className="text-amber-400 animate-pulse shrink-0" />,
+  done: <CheckCircle2 size={12} className="text-emerald-400 shrink-0" />,
+  failed: <AlertCircle size={12} className="text-rose-400 shrink-0" />,
+};
+
+export function GroupChatWindowApp({ metadata }: Props) {
+  const groupId = String(metadata?.groupId ?? '');
+  const [group, setGroup] = useState<WorkGroupData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [reply, setReply] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [showSidebar, setShowSidebar] = useState(true);
+  const endRef = useRef<HTMLDivElement>(null);
+
+  const scrollToBottom = useCallback(() => {
+    requestAnimationFrame(() => {
+      endRef.current?.scrollIntoView({ behavior: 'smooth' });
+    });
+  }, []);
+
+  const load = useCallback(async () => {
+    if (!groupId) return;
+    try {
+      const res = await api.getWorkGroup(groupId);
+      setGroup(res.group);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载群聊失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [groupId]);
+
+  useEffect(() => {
+    void load().then(scrollToBottom);
+  }, [load, scrollToBottom]);
+
+  useEffect(() => {
+    if (!groupId) return;
+    const onGroupEvent = (e: Event) => {
+      const msg = (e as CustomEvent<{ type?: string; data?: { groupId?: string; id?: string } }>).detail;
+      const targetId = msg?.data?.groupId ?? msg?.data?.id;
+      if (targetId === groupId) {
+        void load().then(scrollToBottom);
+      }
+    };
+    window.addEventListener('x:im-group-event', onGroupEvent);
+    return () => window.removeEventListener('x:im-group-event', onGroupEvent);
+  }, [groupId, load, scrollToBottom]);
+
+  const handleSendReply = async (overrideText?: string) => {
+    const text = (overrideText ?? reply).trim();
+    if (!text || submitting || !groupId) return;
+    setSubmitting(true);
+    setError(null);
+    setReply('');
+    try {
+      const res = await api.replyWorkGroup(groupId, text);
+      setGroup(res.group);
+      scrollToBottom();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '发送失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="h-full flex items-center justify-center bg-desktop-surface text-xs text-desktop-muted gap-2">
+        <Loader2 size={14} className="animate-spin" />
+        <span>正在进入项目群聊…</span>
+      </div>
+    );
+  }
+
+  if (!group) {
+    return (
+      <div className="h-full flex items-center justify-center bg-desktop-surface text-xs text-rose-300">
+        {error || '未找到该群聊'}
+      </div>
+    );
+  }
+
+  const statusMeta =
+    group.status === 'waiting_user'
+      ? { label: '等你拍板', cls: 'bg-amber-500/25 text-amber-200 animate-pulse' }
+      : group.status === 'running'
+        ? { label: 'Bot 协作中', cls: 'bg-sky-500/20 text-sky-300' }
+        : group.status === 'completed'
+          ? { label: '已完成', cls: 'bg-emerald-500/20 text-emerald-300' }
+          : { label: '已中断', cls: 'bg-rose-500/20 text-rose-300' };
+
+  return (
+    <div className="h-full flex flex-col bg-desktop-surface/95 text-desktop-text overflow-hidden">
+      {/* 顶栏 */}
+      <div className="px-3.5 py-2.5 border-b border-white/10 bg-black/15 flex items-center gap-2.5">
+        <div className="w-8 h-8 rounded-xl bg-desktop-highlight/20 border border-white/10 flex items-center justify-center text-base shrink-0">
+          👥
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold truncate">{group.title}</span>
+            <span className={`text-[10px] px-1.5 py-0.5 rounded-full shrink-0 ${statusMeta.cls}`}>
+              {statusMeta.label}
+            </span>
+          </div>
+          <div className="text-[10px] text-desktop-muted truncate mt-0.5">
+            目标：{group.goal} · {group.members.length} 人在群
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowSidebar((v) => !v)}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] text-desktop-muted hover:text-desktop-text"
+        >
+          <Users size={12} />
+          成员/进度
+        </button>
+      </div>
+
+      {/* 主体：左侧群聊消息 + 右侧成员与分工进度 */}
+      <div className="flex-1 flex min-h-0">
+        <div className="flex-1 flex flex-col min-w-0">
+          {/* 等你拍板横幅 */}
+          {group.status === 'waiting_user' && group.pendingDecision && (
+            <div className="px-3.5 py-2.5 bg-amber-500/15 border-b border-amber-400/25 space-y-2">
+              <div className="flex items-start gap-2">
+                <AlertCircle size={14} className="text-amber-300 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-amber-100">
+                    ⏸️ 需要你拍板：{group.pendingDecision.question}
+                  </div>
+                  <div className="text-[10px] text-amber-200/80 mt-0.5">
+                    已通过 {group.pendingDecision.notifiedChannels.join(' / ')} 通知你；点击下方选项或直接回复后，团队将自动恢复干活。
+                  </div>
+                </div>
+              </div>
+              {group.pendingDecision.options && group.pendingDecision.options.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pl-5">
+                  {group.pendingDecision.options.map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleSendReply(opt)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-400/25 hover:bg-amber-400/35 border border-amber-300/30 text-[11px] font-medium text-amber-50 disabled:opacity-50"
+                    >
+                      ✓ {opt}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 消息流 */}
+          <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
+            {group.messages.map((m) => {
+              if (m.senderKind === 'system') {
+                return (
+                  <div key={m.id} className="text-center">
+                    <span className="inline-block px-2.5 py-1 rounded-full bg-white/[0.06] text-[10px] text-desktop-muted">
+                      {m.content}
+                    </span>
+                  </div>
+                );
+              }
+              const isUser = m.senderKind === 'user';
+              const badge = MSG_TYPE_BADGE[m.type];
+              return (
+                <div key={m.id} className={`flex items-start gap-2 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}>
+                  <div
+                    className={`w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-sm border border-white/10 ${
+                      m.senderKind === 'supervisor'
+                        ? 'bg-indigo-500/25'
+                        : isUser
+                          ? 'bg-desktop-highlight/30'
+                          : 'bg-white/10'
+                    }`}
+                  >
+                    {m.senderAvatar}
+                  </div>
+                  <div className={`max-w-[82%] space-y-1 ${isUser ? 'items-end flex flex-col' : ''}`}>
+                    <div className={`flex items-center gap-1.5 text-[10px] text-desktop-muted ${isUser ? 'flex-row-reverse' : ''}`}>
+                      <span className="font-medium text-desktop-text/85">{m.senderName}</span>
+                      {badge && (
+                        <span className={`px-1.5 py-0.2 rounded text-[9px] ${badge.cls}`}>{badge.label}</span>
+                      )}
+                    </div>
+                    <div
+                      className={`rounded-2xl px-3 py-2 text-xs leading-relaxed break-words ${
+                        isUser
+                          ? 'bg-desktop-highlight text-white rounded-tr-sm'
+                          : m.type === 'decision_request'
+                            ? 'bg-amber-500/15 border border-amber-400/30 text-amber-50 rounded-tl-sm'
+                            : m.senderKind === 'supervisor'
+                              ? 'bg-indigo-500/15 border border-indigo-400/25 text-desktop-text rounded-tl-sm'
+                              : 'bg-white/[0.07] border border-white/10 text-desktop-text rounded-tl-sm'
+                      }`}
+                    >
+                      <div className="prose prose-invert prose-xs max-w-none [&_p]:my-1 [&_pre]:my-1.5 [&_ul]:my-1 [&_ol]:my-1">
+                        <MarkdownContent content={m.content} />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            {group.status === 'running' && (
+              <div className="flex items-center gap-1.5 text-[11px] text-sky-300 pl-9">
+                <Loader2 size={12} className="animate-spin" />
+                <span>群里的 Bot 正在协作推进任务…</span>
+              </div>
+            )}
+
+            {error && (
+              <div className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-300 text-[11px]">{error}</div>
+            )}
+            <div ref={endRef} />
+          </div>
+
+          {/* 底部回复框 */}
+          <div className="p-2.5 border-t border-white/10 bg-black/20 flex items-center gap-2">
+            <input
+              type="text"
+              value={reply}
+              onChange={(e) => setReply(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  void handleSendReply();
+                }
+              }}
+              placeholder={
+                group.status === 'waiting_user'
+                  ? '输入你的拍板决定，发送后团队立即继续干活…'
+                  : '在群里发一句话或补充要求…'
+              }
+              className="flex-1 bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-desktop-text outline-none placeholder:text-desktop-muted/50 focus:border-desktop-highlight/50"
+            />
+            <button
+              type="button"
+              disabled={submitting || !reply.trim()}
+              onClick={() => void handleSendReply()}
+              className="h-9 px-3.5 rounded-xl bg-desktop-highlight hover:opacity-90 text-white disabled:opacity-40 inline-flex items-center gap-1 text-xs font-medium shrink-0"
+            >
+              <Send size={13} />
+              {group.status === 'waiting_user' ? '拍板' : '发送'}
+            </button>
+          </div>
+        </div>
+
+        {/* 右侧 QQ 群成员 & 分工进度栏 */}
+        {showSidebar && (
+          <div className="w-48 border-l border-white/10 bg-black/15 p-2.5 overflow-y-auto space-y-3 text-[11px] shrink-0 hidden sm:block">
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-medium text-desktop-muted uppercase tracking-wider">
+                群成员 ({group.members.length})
+              </div>
+              {group.members.map((mem) => (
+                <div key={mem.id} className="flex items-center gap-1.5 py-0.5">
+                  <span className="text-sm">{mem.avatar}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-desktop-text truncate leading-tight">{mem.name}</div>
+                    <div className="text-[9px] text-desktop-muted truncate">{mem.role}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-white/10">
+              <div className="text-[10px] font-medium text-desktop-muted uppercase tracking-wider">
+                任务分工进度
+              </div>
+              {group.plan.map((step) => (
+                <div key={step.id} className="rounded-lg bg-white/[0.04] border border-white/5 p-2 space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    {STEP_STATUS_ICON[step.status]}
+                    <span className="font-medium text-desktop-text truncate">{step.botName}</span>
+                  </div>
+                  <div className="text-[10px] text-desktop-muted line-clamp-2 leading-snug">{step.task}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default GroupChatWindowApp;

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type { AppDatabase } from '../../db/database.js';
-import { getQQConnection, disconnectQQ, reconnectQQ, parseQQConfig } from '../../qq/qqService.js';
+import { getQQConnection, disconnectQQ, reconnectQQ, parseQQConfig, sendQQMessage } from '../../qq/qqService.js';
+import { broadcastToUser } from '../../wsBroadcast.js';
 
 export function createQQRouter(db: AppDatabase): Router {
   const router = Router();
@@ -62,6 +63,64 @@ export function createQQRouter(db: AppDatabase): Router {
       const rows = await db.getChannelMessagesByUser(userId, 'qq', limit);
       res.json({ ok: true, messages: rows });
     } catch (err: any) { res.status(500).json({ ok: false, error: err?.message ?? '读取失败', messages: [] }); }
+  });
+
+  /** 从桌面好友窗口直接通过 QQ 机器人发出一条真实的 QQ 消息 */
+  router.post('/qq/send', async (req, res) => {
+    try {
+      const userId = (req as { userId?: string }).userId;
+      if (!userId || userId === 'anonymous') { res.status(401).json({ ok: false, error: '需要登录' }); return; }
+      if (!db) { res.status(503).json({ ok: false, error: '服务不可用' }); return; }
+      const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      if (!text) { res.status(400).json({ ok: false, error: '消息内容不能为空' }); return; }
+
+      const config = parseQQConfig(await db.getConfig(userId, 'qq_config'));
+      const selfOpenid = await db.getConfig(userId, 'qq_self_openid');
+      const targetType: 'private' | 'group' = req.body?.targetType === 'group' ? 'group' : 'private';
+      const targetId =
+        (typeof req.body?.targetId === 'string' && req.body.targetId.trim()) ||
+        (selfOpenid && selfOpenid.trim()) ||
+        (Array.isArray(config?.allowFrom) ? config!.allowFrom.find((x) => typeof x === 'string' && x.trim()) : '') ||
+        '';
+      if (!targetId) {
+        res.status(400).json({ ok: false, error: '未找到接收人 OpenID，请先在手机 QQ 给机器人发一条私聊消息，或在上方填写目标 OpenID' });
+        return;
+      }
+
+      const result = await sendQQMessage(db.getConfig.bind(db), userId, { type: targetType, id: targetId }, text);
+      if (!result.ok) {
+        res.status(400).json({ ok: false, error: result.error ?? 'QQ 发送失败' });
+        return;
+      }
+
+      const now = Date.now();
+      const msgId = `qq-out-${now}-${Math.random().toString(36).slice(2, 8)}`;
+      await db.insertChannelMessage(userId, {
+        id: msgId,
+        channel: 'qq',
+        channelMessageId: msgId,
+        fromId: 'self',
+        fromName: '我',
+        chatId: targetId,
+        text,
+        timestamp: now,
+        isGroup: targetType === 'group',
+      });
+
+      const payload = {
+        id: msgId,
+        fromId: 'self',
+        fromName: '我',
+        chatId: targetId,
+        text,
+        timestamp: now,
+        isGroup: targetType === 'group',
+      };
+      broadcastToUser(userId, { type: 'qq_channel_message', data: payload });
+      res.json({ ok: true, message: payload });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message ?? '发送失败' });
+    }
   });
 
   return router;

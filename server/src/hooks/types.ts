@@ -3,7 +3,12 @@
  * 用于 task_complete、memory_captured、x_chat_round_complete 等事件，扩展时不必改核心流程。
  */
 
-export type HookEventName = 'task_complete' | 'memory_captured' | 'x_chat_round_complete' | 'session_end';
+export type HookEventName =
+  | 'task_complete'
+  | 'memory_captured'
+  | 'x_chat_round_complete'
+  | 'chat_round_complete'
+  | 'session_end';
 
 export interface TaskCompletePayload {
   taskId: string;
@@ -32,10 +37,19 @@ export interface SessionEndPayload {
   sessionId: string;
 }
 
+/** 任意对话完成一轮后触发，供 Personal Agent 抽取跟进事项与更新活跃时间 */
+export interface ChatRoundCompletePayload {
+  userId: string;
+  sessionId?: string;
+  lastUserMessage: string;
+  lastAssistantContent: string;
+}
+
 export type HookPayloadMap = {
   task_complete: TaskCompletePayload;
   memory_captured: MemoryCapturedPayload;
   x_chat_round_complete: XChatRoundCompletePayload;
+  chat_round_complete: ChatRoundCompletePayload;
   session_end: SessionEndPayload;
 };
 

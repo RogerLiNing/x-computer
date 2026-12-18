@@ -20,3 +20,9 @@ it('keeps an existing desktop window within a phone viewport without changing it
   expect(desktop).toContain('left:900px;top:700px;width:700px;height:500px');
   expect(window.isMaximized).toBe(false);
 });
+
+it('fills the desktop area when maximized, since that area already ends above the taskbar',()=>{
+  const html=renderToStaticMarkup(<AppWindowFrame window={{...window,isMaximized:true}}/>);
+  expect(html).toContain('left:0;top:0;width:100%;height:100%');
+  expect(html).not.toContain('taskbar-height');
+});

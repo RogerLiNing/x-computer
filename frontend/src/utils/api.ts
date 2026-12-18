@@ -383,6 +383,121 @@ export const api = {
     }>(url);
   },
 
+  // ── Personal Agent（主动式个人助理） ─────────────────────────
+  personalAgentGetState: () =>
+    request<{
+      config: {
+        enabled: boolean;
+        scenarios: {
+          followUps: boolean;
+          morningBriefing: boolean;
+          morningHour: number;
+          eveningReview: boolean;
+          eveningHour: number;
+          eventReports: boolean;
+          idleCare: boolean;
+          idleHoursThreshold: number;
+        };
+        budget: {
+          maxOutreachPerDay: number;
+          minGapMinutes: number;
+          quietHours: { enabled: boolean; startHour: number; endHour: number };
+        };
+        channels: {
+          webChat: boolean;
+          qq: { enabled: boolean; targetType: 'private' | 'group'; targetId: string };
+          telegram: { enabled: boolean; chatId: string };
+          whatsapp: { enabled: boolean; target: string };
+          email: { enabled: boolean; to: string };
+        };
+        watchTopics: string[];
+        mutedTopics: string[];
+      };
+      state: {
+        lastInteractionAt?: number | null;
+        lastMorningBriefingDate?: string | null;
+        lastEveningReviewDate?: string | null;
+        lastIdleCareAt?: number | null;
+        dedicatedSessionId?: string | null;
+        followUps: Array<{
+          id: string;
+          title: string;
+          context?: string;
+          dueAt?: number | null;
+          status: 'open' | 'reminded' | 'snoozed' | 'done' | 'dismissed';
+          priority: 'low' | 'normal' | 'urgent';
+          createdAt: number;
+          updatedAt: number;
+          remindedCount: number;
+          snoozedUntil?: number | null;
+        }>;
+        outreachHistory: Array<{
+          id: string;
+          kind: 'follow_up' | 'morning_briefing' | 'evening_review' | 'event_report' | 'idle_care';
+          priority: 'low' | 'normal' | 'urgent';
+          title: string;
+          content: string;
+          sessionId?: string;
+          followUpId?: string;
+          channelsDelivered: string[];
+          createdAt: number;
+          feedback?: 'helpful' | 'snoozed' | 'muted' | 'dismissed';
+        }>;
+      };
+      stats: {
+        todayOutreachCount: number;
+        openFollowUpCount: number;
+        running: boolean;
+      };
+    }>('/personal-agent/state'),
+
+  personalAgentUpdateConfig: (patch: Record<string, unknown>) =>
+    request<{ config: unknown }>('/personal-agent/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+
+  personalAgentCreateFollowUp: (input: {
+    title: string;
+    context?: string;
+    dueAt?: number | string | null;
+    priority?: 'low' | 'normal' | 'urgent';
+  }) =>
+    request<{ item: unknown }>('/personal-agent/follow-ups', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  personalAgentUpdateFollowUp: (
+    id: string,
+    patch: { status?: string; title?: string; snoozeMinutes?: number; priority?: string },
+  ) =>
+    request<{ item: unknown }>(`/personal-agent/follow-ups/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  personalAgentDeleteFollowUp: (id: string) =>
+    request<{ ok: boolean }>(`/personal-agent/follow-ups/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  personalAgentFeedback: (
+    outreachId: string,
+    feedback: 'helpful' | 'snoozed' | 'muted' | 'dismissed',
+    options?: { muteKeyword?: string; snoozeMinutes?: number },
+  ) =>
+    request<{ ok: boolean }>(`/personal-agent/outreach/${encodeURIComponent(outreachId)}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify({ feedback, ...options }),
+    }),
+
+  personalAgentTrigger: (kind: 'morning_briefing' | 'evening_review' | 'follow_up' | 'idle_care') =>
+    request<{ ok: boolean; record: unknown }>('/personal-agent/trigger', {
+      method: 'POST',
+      body: JSON.stringify({ kind }),
+    }),
+
   /** 列出决策日志 */
   decisionsList: (options?: { status?: string; search?: string }) => {
     const params = new URLSearchParams();
@@ -1653,6 +1768,12 @@ export const api = {
     request<{ ok: boolean; error?: string }>('/qq/disconnect', { method: 'POST' }),
   getQQInbox: (limit = 20) =>
     request<{ ok: boolean; messages: Array<{ id: string; fromId: string; fromName?: string; chatId?: string; text?: string; timestamp?: number; isGroup: boolean }>; error?: string }>(`/qq/inbox?limit=${limit}`),
+  qqSendMessage: (body: { text: string; targetId?: string; targetType?: 'private' | 'group' }) =>
+    request<{
+      ok: boolean;
+      message?: { id: string; fromId: string; fromName?: string; chatId?: string; text?: string; timestamp?: number; isGroup: boolean };
+      error?: string;
+    }>('/qq/send', { method: 'POST', body: JSON.stringify(body) }),
 
   /** 获取单个配置 */
   getUserConfigKey: (key: string) =>
@@ -1694,13 +1815,212 @@ export const api = {
 
   /** X 智能体管理：与 x.create_agent / x.list_agents 共用同一存储 */
   listAgents: () =>
-    request<{ agents: Array<{ id: string; name: string; role?: string; systemPrompt: string; toolNames: string[]; goalTemplate?: string; outputDescription?: string; createdAt: number; updatedAt: number }> }>('/agents'),
-  createAgent: (body: { name: string; system_prompt: string; tool_names?: string[]; role?: string; goal_template?: string; output_description?: string }) =>
-    request<{ agent: { id: string; name: string; role?: string; systemPrompt: string; toolNames: string[]; goalTemplate?: string; outputDescription?: string; createdAt: number; updatedAt: number }; message: string }>('/agents', { method: 'POST', body: JSON.stringify(body) }),
-  updateAgent: (id: string, body: { name?: string; system_prompt?: string; tool_names?: string[]; role?: string; goal_template?: string; output_description?: string }) =>
-    request<{ agent: { id: string; name: string; role?: string; systemPrompt: string; toolNames: string[]; goalTemplate?: string; outputDescription?: string; createdAt: number; updatedAt: number }; message: string }>(`/agents/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+    request<{
+      agents: Array<{
+        id: string;
+        name: string;
+        role?: string;
+        systemPrompt: string;
+        toolNames: string[];
+        goalTemplate?: string;
+        outputDescription?: string;
+        node?: string;
+        avatar?: string;
+        signature?: string;
+        greeting?: string;
+        createdAt: number;
+        updatedAt: number;
+      }>;
+    }>('/agents'),
+  createAgent: (body: {
+    name: string;
+    system_prompt: string;
+    tool_names?: string[];
+    role?: string;
+    goal_template?: string;
+    output_description?: string;
+    avatar?: string;
+    signature?: string;
+    greeting?: string;
+  }) =>
+    request<{
+      agent: {
+        id: string;
+        name: string;
+        role?: string;
+        systemPrompt: string;
+        toolNames: string[];
+        goalTemplate?: string;
+        outputDescription?: string;
+        avatar?: string;
+        signature?: string;
+        greeting?: string;
+        createdAt: number;
+        updatedAt: number;
+      };
+      message: string;
+    }>('/agents', { method: 'POST', body: JSON.stringify(body) }),
+  updateAgent: (
+    id: string,
+    body: {
+      name?: string;
+      system_prompt?: string;
+      tool_names?: string[];
+      role?: string;
+      goal_template?: string;
+      output_description?: string;
+      avatar?: string;
+      signature?: string;
+      greeting?: string;
+      memory_enabled?: boolean;
+      skill_ids?: string[];
+      plugin_ids?: string[];
+      mcp_server_ids?: string[];
+      proactive_enabled?: boolean;
+    },
+  ) =>
+    request<{
+      agent: {
+        id: string;
+        name: string;
+        role?: string;
+        systemPrompt: string;
+        toolNames: string[];
+        goalTemplate?: string;
+        outputDescription?: string;
+        avatar?: string;
+        signature?: string;
+        greeting?: string;
+        memoryEnabled?: boolean;
+        skillIds?: string[];
+        pluginIds?: string[];
+        mcpServerIds?: string[];
+        proactiveEnabled?: boolean;
+        createdAt: number;
+        updatedAt: number;
+      };
+      message: string;
+    }>(`/agents/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  getAgentCapabilities: (id: string) =>
+    request<{
+      agent: {
+        id: string;
+        name: string;
+        role?: string;
+        systemPrompt: string;
+        memoryEnabled?: boolean;
+        skillIds?: string[];
+        pluginIds?: string[];
+        mcpServerIds?: string[];
+        proactiveEnabled?: boolean;
+      };
+      memories: Array<{ id: string; content: string; category: string; createdAt: number }>;
+      availableSkills: Array<{ id: string; name: string; description: string }>;
+      availablePlugins: Array<{ id: string; name: string; description: string }>;
+      availableMcpServers: Array<{ id: string; name: string; enabled: boolean }>;
+    }>(`/agents/${encodeURIComponent(id)}/capabilities`),
+  addAgentMemory: (id: string, body: { content: string; category?: 'fact' | 'preference' | 'decision' | 'note' }) =>
+    request<{ memory: { id: string; content: string; category: string; createdAt: number } }>(
+      `/agents/${encodeURIComponent(id)}/memories`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  deleteAgentMemory: (id: string, memId: string) =>
+    request<{ ok: boolean }>(`/agents/${encodeURIComponent(id)}/memories/${encodeURIComponent(memId)}`, {
+      method: 'DELETE',
+    }),
   removeAgent: (id: string) =>
     request<{ message: string }>(`/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** AI 对话式生成/修改 Bot 好友草稿 */
+  generateAgentDraft: (body: {
+    description: string;
+    currentDraft?: {
+      name?: string;
+      avatar?: string;
+      role?: string;
+      signature?: string;
+      systemPrompt?: string;
+      toolNames?: string[];
+      greeting?: string;
+    };
+  }) =>
+    request<{
+      draft: {
+        name: string;
+        avatar: string;
+        role: string;
+        signature: string;
+        systemPrompt: string;
+        toolNames: string[];
+        greeting: string;
+        assistantNote: string;
+        generatedBy: 'llm' | 'heuristic';
+      };
+    }>('/agents/generate-draft', { method: 'POST', body: JSON.stringify(body) }),
+  /** 获取或创建某个 Bot 好友绑定的持久化聊天会话 */
+  getOrCreateBotSession: (botId: string) =>
+    request<{ sessionId: string; created: boolean }>(`/agents/${encodeURIComponent(botId)}/session`, {
+      method: 'POST',
+    }),
+
+  // ── 主脑拉群协作（WorkGroups） ─────────────────────────────────
+  listWorkGroups: () =>
+    request<{
+      groups: Array<{
+        id: string;
+        title: string;
+        goal: string;
+        status: 'running' | 'waiting_user' | 'completed' | 'failed';
+        members: Array<{ id: string; name: string; avatar: string; role: string; kind: 'supervisor' | 'bot' | 'user' }>;
+        plan: Array<{
+          id: string;
+          botId: string;
+          botName: string;
+          botAvatar: string;
+          botRole: string;
+          task: string;
+          status: 'pending' | 'running' | 'waiting_user' | 'done' | 'failed';
+          output?: string;
+        }>;
+        messages: Array<{
+          id: string;
+          groupId: string;
+          senderId: string;
+          senderName: string;
+          senderAvatar: string;
+          senderKind: 'supervisor' | 'bot' | 'user' | 'system';
+          type: string;
+          content: string;
+          options?: string[];
+          createdAt: number;
+        }>;
+        pendingDecision: {
+          id: string;
+          stepId: string;
+          question: string;
+          context?: string;
+          options?: string[];
+          askedByBotName?: string;
+          notifiedChannels: string[];
+          createdAt: number;
+        } | null;
+        createdAt: number;
+        updatedAt: number;
+      }>;
+    }>('/im/groups'),
+  getWorkGroup: (groupId: string) =>
+    request<{
+      group: Awaited<ReturnType<typeof api.listWorkGroups>>['groups'][number];
+    }>(`/im/groups/${encodeURIComponent(groupId)}`),
+  createWorkGroup: (body: { goal: string; title?: string; botIds?: string[] }) =>
+    request<{
+      group: Awaited<ReturnType<typeof api.listWorkGroups>>['groups'][number];
+    }>('/im/groups', { method: 'POST', body: JSON.stringify(body) }),
+  replyWorkGroup: (groupId: string, content: string) =>
+    request<{
+      group: Awaited<ReturnType<typeof api.listWorkGroups>>['groups'][number];
+    }>(`/im/groups/${encodeURIComponent(groupId)}/reply`, { method: 'POST', body: JSON.stringify({ content }) }),
+  deleteWorkGroup: (groupId: string) =>
+    request<{ ok: boolean }>(`/im/groups/${encodeURIComponent(groupId)}`, { method: 'DELETE' }),
 
   /** X 智能体团队：与 x.create_team / x.list_teams / x.run_team 共用同一存储 */
   listTeams: () =>

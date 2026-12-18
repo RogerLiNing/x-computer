@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Settings } from 'lucide-react';
 import { useDesktopStore } from '@/store/desktopStore';
 import { useConnectionStore } from '@/store/connectionStore';
@@ -14,8 +14,10 @@ import { api } from '@/utils/api';
 import { Taskbar } from './Taskbar';
 import { WindowManager } from './WindowManager';
 import { DesktopIcons } from './DesktopIcons';
-import { XFigureFloating } from './XFigureFloating';
+import { DesktopFilesLayer } from './DesktopFilesLayer';
 import { NotificationCenter } from './NotificationCenter';
+import { collectDroppedFiles, isExternalFileDrag, uploadDroppedFiles } from '@/utils/dropUpload';
+import { Upload } from 'lucide-react';
 import { ContextMenu } from './ContextMenu';
 import { SearchLauncher } from './SearchLauncher';
 import { LockScreen } from './LockScreen';
@@ -29,13 +31,15 @@ const MobileChatApp = lazy(() =>
 export function Desktop() {
   const { openApp } = useDesktopStore();
   const { showContextMenu, hideContextMenu } = useConfigStore();
-  const { connected } = useConnectionStore();
+  const { connected, addNotification } = useConnectionStore();
   const isMobile = useMobileViewport();
+  const [desktopDragOver, setDesktopDragOver] = useState(false);
+  const [desktopUploading, setDesktopUploading] = useState<string | null>(null);
+  const dragDepthRef = useRef(0);
 
   useEffect(() => {
     if (!isMobile && useDesktopStore.getState().windows.length === 0) {
-      const windowId = openApp('chat');
-      useDesktopStore.getState().maximizeWindow(windowId);
+      openApp('im');
     }
   }, [isMobile, openApp]);
 
@@ -212,13 +216,76 @@ export function Desktop() {
       {/* Status bar (top) */}
       <StatusBar />
 
-      {/* Desktop area */}
-      <div className="flex-1 relative z-10">
+      {/* Desktop area (supports dragging files/folders from host OS anywhere onto the desktop) */}
+      <div
+        className="flex-1 relative z-10"
+        onDragEnter={(e) => {
+          if (!isExternalFileDrag(e.dataTransfer)) return;
+          dragDepthRef.current += 1;
+          setDesktopDragOver(true);
+        }}
+        onDragOver={(e) => {
+          if (!isExternalFileDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }}
+        onDragLeave={() => {
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setDesktopDragOver(false);
+        }}
+        onDrop={async (e) => {
+          if (!isExternalFileDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          dragDepthRef.current = 0;
+          setDesktopDragOver(false);
+          const items = await collectDroppedFiles(e.dataTransfer);
+          if (!items.length) return;
+          setDesktopUploading(`正在上传 ${items.length} 个文件到桌面…`);
+          try {
+            const res = await uploadDroppedFiles(items, '桌面', (done, total, name) => {
+              if (done < total) setDesktopUploading(`正在上传 (${done + 1}/${total}) ${name}`);
+            });
+            if (res.uploaded.length > 0) {
+              addNotification({
+                type: 'info',
+                title: '已上传到 X 桌面',
+                message: `成功上传 ${res.uploaded.length} 个文件（位于 桌面/），随时可在任意电脑下载`,
+              });
+              window.dispatchEvent(new Event('x:desktop-files-changed'));
+            }
+            if (res.failed.length > 0) {
+              addNotification({
+                type: 'error',
+                title: '部分文件上传失败',
+                message: res.failed.map((f) => `${f.name}: ${f.error}`).join('；'),
+              });
+            }
+          } finally {
+            setDesktopUploading(null);
+          }
+        }}
+      >
         <DesktopIcons />
+        <DesktopFilesLayer />
         <WindowManager />
         <NotificationCenter />
-        {/* X 主脑形象：浮动在桌面右下，点击打开 X 主脑 */}
-        <XFigureFloating />
+
+        {/* 拖放文件到桌面时的全局提示层 */}
+        {(desktopDragOver || desktopUploading) && (
+          <div className="pointer-events-none absolute inset-4 z-[9990] rounded-2xl border-2 border-dashed border-sky-400/70 bg-sky-500/10 backdrop-blur-sm flex items-center justify-center animate-fade-in">
+            <div className="px-6 py-4 rounded-2xl bg-[#18181b]/90 border border-white/15 shadow-2xl flex items-center gap-3 text-white">
+              <Upload size={22} className="text-sky-400 animate-bounce" />
+              <div>
+                <div className="text-sm font-semibold">
+                  {desktopUploading || '松手即可上传到 X 桌面'}
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-0.5">
+                  支持多文件与整个文件夹，上传后可在任意电脑一键下载
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Taskbar (bottom) */}

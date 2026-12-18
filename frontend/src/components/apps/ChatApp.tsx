@@ -7,7 +7,7 @@ declare global {
   }
 }
 import { useTranslation } from 'react-i18next';
-import { Send, Bot, User, Sparkles, Loader2, Clock, CheckCircle2, XCircle, ArrowRight, ChevronDown, ChevronRight, ChevronUp, Wrench, Copy, RotateCcw, Trash2, MessageSquarePlus, MessageSquare, PanelLeftClose, PanelLeft, Pencil, X, Download, ImagePlus, Square, Paperclip, FileText, FileSpreadsheet, Presentation, Image as ImageIcon, PackageCheck, Eye, Code, Search, Speaker, VolumeX, Calculator, Pin, Mic, MicOff, Bell, BarChart2, ThumbsUp, ThumbsDown, Edit2, Star, GitBranch, Archive, ArchiveRestore, Link, Wand2, GitCompare, Columns, Ellipsis, CircleHelp } from 'lucide-react';
+import { Send, Bot, User, Sparkles, Loader2, Clock, CheckCircle2, XCircle, ArrowRight, ChevronDown, ChevronRight, ChevronUp, Wrench, Copy, RotateCcw, Trash2, MessageSquarePlus, MessageSquare, PanelLeftClose, PanelLeft, Pencil, X, Download, ImagePlus, Square, Paperclip, FileText, FileSpreadsheet, Presentation, Image as ImageIcon, PackageCheck, Eye, Code, Search, Volume2, VolumeX, Calculator, Pin, Mic, MicOff, Bell, BarChart2, ThumbsUp, ThumbsDown, Edit2, Star, GitBranch, Archive, ArchiveRestore, Link, Wand2, GitCompare, Columns, Ellipsis, CircleHelp } from 'lucide-react';
 import { useDesktopStore } from '@/store/desktopStore';
 import { useConnectionStore } from '@/store/connectionStore';
 import { useConfigStore } from '@/store/configStore';
@@ -23,6 +23,8 @@ import { useChatSessions, WELCOME_FALLBACK, type ChatSessionItem } from './ChatA
 import { useFormatChatError } from './ChatApp/useFormatChatError';
 import { getMessagesForChat, shouldSubmitChat } from './ChatApp/chatHelpers';
 import { useChatDraft } from '@/hooks/useChatDraft';
+import { useIntentStore } from '@/store/intentStore';
+import { decideIntentDelivery } from '@/utils/assistantIntent';
 import {useReminderMessages,mergeConcurrentReminders,type ReminderMessage} from '@/hooks/useReminderMessages';
 import { appendChatExample } from '@/utils/appendChatExample';
 import { CommandPalette, getDefaultCommands } from './ChatApp/CommandPalette';
@@ -1713,6 +1715,37 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     }
   }, [messages, input, attachedImages, attachedFiles, isLoading, isSessionLoading, addNotification, ensureSessionId, refreshSessions, selectedAgentId, uploadAttachedImagesToSandbox, uploadAttachedFilesToSandbox, formatChatError, chatRun.isRunning, chatRun.restoring, chatRun.track, chatRun.accept, chatRun.refresh]);
 
+  // 桌面端打开对话时直接把光标放进输入框；触屏设备不自动弹出键盘。
+  useEffect(() => {
+    if (isSessionLoading || embeddedInMobile) return;
+    if (!window.matchMedia?.('(pointer: fine)').matches) return;
+    inputRef.current?.focus({ preventScroll: true });
+  }, [isSessionLoading, currentSessionId, embeddedInMobile]);
+
+  // 意图入口（启动器）交来的一句话：在新对话里直接开始；助手正忙时只留成草稿。
+  const pendingIntent = useIntentStore((s) => s.pending);
+  useEffect(() => {
+    if (!pendingIntent) return;
+    const delivery = decideIntentDelivery({
+      sessionLoading: isSessionLoading,
+      busy: isLoading || chatRun.isRunning || chatRun.restoring,
+      hasSession: currentSessionId !== null,
+    });
+    if (delivery === 'wait') return;
+    if (delivery === 'new-session') {
+      startNewChat();
+      return;
+    }
+    const intent = useIntentStore.getState().take(pendingIntent.id);
+    if (!intent) return;
+    if (delivery === 'draft') {
+      setInput((current) => appendChatExample(current, intent.text));
+      addNotification({ type: 'info', title: '助手正在忙', message: '这件事已放进输入框，当前任务结束后可直接发送。' });
+      return;
+    }
+    void sendMessage(intent.text);
+  }, [pendingIntent, isSessionLoading, isLoading, chatRun.isRunning, chatRun.restoring, currentSessionId, startNewChat, setInput, addNotification, sendMessage]);
+
   /** 复制消息正文到剪贴板 */
   const copyMessage = useCallback((msg: Message) => {
     const text = typeof msg.content === 'string' ? msg.content : String(msg.content ?? '');
@@ -2641,17 +2674,6 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
                 <div className={msg.toolCalls?.length ? 'mt-2' : ''}>
                   {msg.role === 'assistant' ? (
                     <div className="relative group">
-                      {!showAdvancedTools && <button type="button" disabled={!msg.content} onClick={()=>speakText(msg.id,msg.content)} className="mb-2 rounded-lg bg-white/5 px-3 py-2 text-sm">{speakingMsgId===msg.id?'不听了':'听一听'}</button>}
-                      <button
-                        type="button"
-                        onClick={() => speakText(msg.id, msg.content)}
-                        title={speakingMsgId === msg.id ? '停止朗读' : '朗读'}
-                        className={`absolute -top-1 right-0 p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity ${
-                          speakingMsgId === msg.id ? 'text-amber-400 opacity-100' : 'text-gray-400 hover:text-gray-200'
-                        }`}
-                      >
-                        {speakingMsgId === msg.id ? <VolumeX size={13} /> : <Speaker size={13} />}
-                      </button>
                       <div className="absolute -top-1 right-0 flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
                         <button
                           type="button"
@@ -2849,6 +2871,21 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
                 >
                   <Copy size={10} />
                 </button>
+                {msg.role === 'assistant' && (
+                  <button
+                    type="button"
+                    className={`p-1 rounded hover:bg-white/10 transition-colors disabled:opacity-40 ${
+                      speakingMsgId === msg.id ? 'text-amber-400' : 'text-gray-400 hover:text-gray-200'
+                    }`}
+                    onClick={() => speakText(msg.id, msg.content)}
+                    title={speakingMsgId === msg.id ? '停止朗读' : '朗读'}
+                    aria-label={speakingMsgId === msg.id ? '停止朗读' : '朗读'}
+                    aria-pressed={speakingMsgId === msg.id}
+                    disabled={!msg.content}
+                  >
+                    {speakingMsgId === msg.id ? <VolumeX size={10} /> : <Volume2 size={10} />}
+                  </button>
+                )}
                 {msg.role === 'assistant' && (
                   <button
                     type="button"
@@ -3221,7 +3258,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
             ))}
           </div>
         )}
-        <div className="flex flex-col gap-2 bg-[#161616] rounded-xl px-2 sm:px-3 py-2 border border-white/10 focus-within:border-amber-500/30 focus-within:shadow-[0_0_24px_rgba(200,169,110,0.12)] transition-all relative">
+        <div className="flex flex-col gap-2 bg-[#1A1A1A] rounded-xl px-2 sm:px-3 py-2 border border-white/20 hover:border-white/30 focus-within:border-amber-500/70 focus-within:shadow-[0_0_24px_rgba(200,169,110,0.12)] transition-all relative">
           {messageSearchOpen && currentSessionId && (
             <div className="absolute bottom-full left-0 right-0 z-30 mb-2 rounded-xl border border-white/10 bg-[#15171D]/98 p-2 shadow-2xl backdrop-blur-xl">
               <div className="flex items-center gap-2">
@@ -3279,8 +3316,8 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
               </div>
             </div>
           )}
-          {/* 工具按钮行 */}
-          <div className="flex items-center gap-1 sm:gap-2 flex-wrap">
+          {/* 工具按钮行：放在输入行下面，让输入区成为第一眼看到的位置 */}
+          <div className="order-last flex items-center gap-1 sm:gap-2 flex-wrap border-t border-white/5 pt-1">
             <button
               type="button"
               className={`p-2 sm:p-1 rounded-lg sm:rounded transition-colors shrink-0 touch-manipulation min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 flex items-center justify-center ${
@@ -3366,9 +3403,11 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
               <Bell size={16} className="sm:size-4" />
             </button>
           </div>
-          <p className="text-sm text-gray-400" aria-live="polite">{draftSaveFailed ? '草稿没能存好，关页面前请先复制这段话。' : isLoading || chatRun.isRunning ? '我还在做。你可以先写下一句话，等做好后再发送。' : '没发出去的话会留在这里，下次可以接着写。'}</p>
+          {(draftSaveFailed || isLoading || chatRun.isRunning) && (
+            <p className="text-xs text-gray-400" aria-live="polite">{draftSaveFailed ? '草稿没能存好，关页面前请先复制这段话。' : '我还在做。你可以先写下一句话，等做好后再发送。'}</p>
+          )}
           {/* 输入行 */}
-          <div className="flex items-end gap-1 sm:gap-2">
+          <div className="order-first flex items-end gap-1 sm:gap-2">
             <textarea
               ref={inputRef}
               value={input}
@@ -3398,11 +3437,11 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
                   sendMessage();
                 }
               }}
-              placeholder={isSessionLoading ? '正在同步对话记录…' : '告诉我，你想做什么？'}
+              placeholder={isSessionLoading ? '正在同步对话记录…' : '在这里输入，告诉我你想做什么…'}
               disabled={isSessionLoading || (isLoading && !currentSessionId)}
               aria-label="告诉我，你想做什么？"
               title="输入后按回车发送；Shift+Enter换行"
-              className="flex-1 bg-transparent outline-none text-sm sm:text-xs text-gray-200 resize-none max-h-[120px] min-h-[32px] sm:min-h-[24px] py-1.5 sm:py-0.5 placeholder:text-gray-400/50 leading-relaxed"
+              className="composer-input flex-1 bg-transparent outline-none text-sm text-gray-100 resize-none max-h-[160px] min-h-[44px] py-2.5 px-1 placeholder:text-gray-400 leading-relaxed caret-amber-400"
               rows={1}
             />
             {isLoading ? (

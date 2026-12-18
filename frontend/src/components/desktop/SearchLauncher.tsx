@@ -8,9 +8,14 @@ import { useAppRegistryRevision } from '@/hooks/useAppRegistry';
 import {
   Search, FolderOpen, Folder, Terminal, Globe, MessageSquare, Brain, Code,
   FileText, Mail, Calendar, Settings, Clock, Table, Zap,
-  Command, ArrowRight, Layout, FileSpreadsheet, Image, Bot, Play, Kanban, CreditCard, Shield, Hash, Puzzle,
+  Command, ArrowRight, Layout, FileSpreadsheet, Image, Bot, Play, Kanban, CreditCard, Shield, Hash, Puzzle, Sparkles,
 } from 'lucide-react';
 import type { AppIdentifier } from '@shared/index';
+import { INTENT_MAX_LENGTH, normalizeIntent, shouldLeadWithIntent } from '@/utils/assistantIntent';
+import { handOffIntent } from '@/utils/handOffIntent';
+
+const INTENT_ITEM_ID = 'assistant-intent';
+const INTENT_CATEGORY = '交办';
 
 const ICON_BY_NAME: Record<string, React.ElementType> = {
   FolderOpen, Folder, Terminal, Globe, MessageSquare, Brain, Code,
@@ -39,11 +44,10 @@ export function SearchLauncher() {
   setQueryRef.current = setQuery;
 
   useEffect(() => {
-    if (searchOpen) {
-      setQuery('');
-      setSelectedIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
+    // 关闭时也清空，下次打开的第一帧就不会带着上一次的文字。
+    setQuery('');
+    setSelectedIndex(0);
+    if (searchOpen) setTimeout(() => inputRef.current?.focus(), 50);
   }, [searchOpen]);
 
   // Global keyboard shortcut
@@ -119,16 +123,29 @@ export function SearchLauncher() {
     return [...appItems, ...sessionItems, ...tagItems];
   }, [openApp, miniApps, isAdmin, searchSessions, registryRevision]);
 
+  const intentText = useMemo(() => normalizeIntent(query), [query]);
+  const intentTooLong = query.trim().length > INTENT_MAX_LENGTH;
+
   const filtered = useMemo(() => {
     if (!query.trim()) return allItems;
     const q = query.toLowerCase();
-    return allItems.filter(
+    const matches = allItems.filter(
       (item) =>
         item.label.toLowerCase().includes(q) ||
         item.sublabel.toLowerCase().includes(q) ||
         (item.appId && item.appId.includes(q)),
     );
-  }, [query, allItems]);
+    if (!intentText) return matches;
+    const intentItem: SearchItem = {
+      id: INTENT_ITEM_ID,
+      label: `交给助手：${intentText}`,
+      sublabel: '在新对话里开始办这件事',
+      icon: Sparkles,
+      action: () => { handOffIntent(intentText); },
+      category: INTENT_CATEGORY,
+    };
+    return shouldLeadWithIntent(query, matches.length) ? [intentItem, ...matches] : [...matches, intentItem];
+  }, [query, allItems, intentText]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -143,7 +160,11 @@ export function SearchLauncher() {
       setSelectedIndex((i) => Math.max(i - 1, 0));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (filtered[selectedIndex]) {
+      if (e.nativeEvent.isComposing) return;
+      if ((e.metaKey || e.ctrlKey) && intentText) {
+        handOffIntent(intentText);
+        setSearchOpen(false);
+      } else if (filtered[selectedIndex]) {
         filtered[selectedIndex].action();
         setSearchOpen(false);
       }
@@ -168,14 +189,18 @@ export function SearchLauncher() {
       <div className="relative w-full max-w-[520px] bg-desktop-surface/95 backdrop-blur-xl border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-fade-in" onClick={(e) => e.stopPropagation()}>
         {/* Input */}
         <div className="flex items-center gap-3 px-4 py-3 border-b border-white/5">
-          <Search size={18} className="text-desktop-muted shrink-0" />
+          {intentText ? (
+            <Sparkles size={18} className="text-desktop-highlight shrink-0" />
+          ) : (
+            <Search size={18} className="text-desktop-muted shrink-0" />
+          )}
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="搜索应用、操作、文件..."
+            placeholder="说出要办的事，或搜索应用、会话…"
             className="flex-1 bg-transparent outline-none text-sm text-desktop-text placeholder:text-desktop-muted/50"
             autoFocus
           />
@@ -189,7 +214,7 @@ export function SearchLauncher() {
         <div className="max-h-[360px] overflow-auto py-2">
           {filtered.length === 0 ? (
             <div className="py-8 text-center text-xs text-desktop-muted">
-              没有找到匹配的结果
+              {intentTooLong ? `内容超过 ${INTENT_MAX_LENGTH} 字，请到对话里交办` : '没有找到匹配的结果'}
             </div>
           ) : (
             filtered.map((item, i) => {
@@ -226,6 +251,13 @@ export function SearchLauncher() {
             })
           )}
         </div>
+
+        {intentText && (
+          <div className="flex items-center justify-end gap-3 px-4 py-2 border-t border-white/5 text-[10px] text-desktop-muted/50">
+            <span>↵ 执行所选</span>
+            <span>⌘↵ 直接交给助手</span>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -189,6 +189,8 @@ textarea, input {
 .chat-theme[data-simple="true"] button { min-height: 44px; }
 .chat-theme[data-simple="true"] button:focus-visible,
 .chat-theme[data-simple="true"] textarea:focus-visible { outline: 2px solid #C8A96E; outline-offset: 2px; }
+/* 输入框外框已在 focus-within 时高亮，内层不再重复画框 */
+.chat-theme[data-simple="true"] textarea.composer-input:focus-visible { outline: none; }
 .chat-theme[data-simple="true"] textarea,
 .chat-theme[data-simple="true"] .chat-markdown { font-size: 16px; line-height: 1.75; }
 .chat-theme[data-simple="true"] [hidden] { display: none; }

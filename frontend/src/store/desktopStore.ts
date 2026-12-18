@@ -37,6 +37,51 @@ export const useDesktopStore = create<DesktopStore>((set, get) => ({
   activeWindowId: null,
 
   openApp: (appId, meta) => {
+    // 好友主面板单例：已打开则直接聚焦
+    if (appId === 'im') {
+      const existingIm = get().windows.find((w) => w.appId === 'im');
+      if (existingIm) {
+        get().focusWindow(existingIm.id);
+        return existingIm.id;
+      }
+    }
+    // QQ 风格对话窗：已打开时复用同一对话窗并在左侧边栏切换/展示多个 Bot
+    if (appId === 'im-chat') {
+      const existingChatWin = get().windows.find((w) => w.appId === 'im-chat');
+      if (existingChatWin) {
+        const customTitle =
+          typeof meta?.windowTitle === 'string' && meta.windowTitle.trim() ? meta.windowTitle.trim() : existingChatWin.title;
+        const needWider = existingChatWin.width < 720 && !existingChatWin.isMaximized;
+        set((s) => ({
+          windows: s.windows.map((w) =>
+            w.id === existingChatWin.id
+              ? {
+                  ...w,
+                  title: customTitle,
+                  metadata: meta ?? w.metadata,
+                  width: needWider ? 740 : w.width,
+                  isMinimized: false,
+                  isFocused: true,
+                  zIndex: ++nextZIndex,
+                }
+              : { ...w, isFocused: false },
+          ),
+          activeWindowId: existingChatWin.id,
+        }));
+        return existingChatWin.id;
+      }
+    }
+    // 独立项目群聊窗按 groupId 去重
+    if (appId === 'im-group-chat' && typeof meta?.groupId === 'string' && meta.groupId) {
+      const existingGroupWin = get().windows.find(
+        (w) => w.appId === 'im-group-chat' && w.metadata?.groupId === meta.groupId,
+      );
+      if (existingGroupWin) {
+        get().focusWindow(existingGroupWin.id);
+        return existingGroupWin.id;
+      }
+    }
+
     const size = getAppDefaultSize(appId);
     const existing = get().windows.filter((w) => !w.isMinimized);
     const offset = (existing.length % 8) * 28;
@@ -44,17 +89,32 @@ export const useDesktopStore = create<DesktopStore>((set, get) => ({
     const taskbarH = mobile ? 48 : 52;
     const screenW = window.innerWidth;
     const screenH = window.innerHeight - taskbarH;
-    const x = mobile ? 0 : Math.max(40, Math.min(screenW - size.w - 40, (screenW - size.w) / 2 + offset - 100));
-    const y = mobile ? 0 : Math.max(20, Math.min(screenH - size.h - 20, (screenH - size.h) / 2 + offset - 80));
+    const isImDock = appId === 'im' && !mobile;
+    const winW = size.w;
+    const winH = isImDock
+      ? Math.max(520, Math.min(size.h, screenH - 80))
+      : size.h;
+    const x = mobile
+      ? 0
+      : isImDock
+        ? Math.max(20, screenW - winW - 20)
+        : Math.max(40, Math.min(screenW - winW - 40, (screenW - winW) / 2 + offset - 100));
+    const y = mobile
+      ? 0
+      : isImDock
+        ? Math.max(12, Math.floor((screenH - winH) / 2))
+        : Math.max(20, Math.min(screenH - winH - 20, (screenH - winH) / 2 + offset - 80));
+
+    const customTitle = typeof meta?.windowTitle === 'string' && meta.windowTitle.trim() ? meta.windowTitle.trim() : null;
 
     const win: AppWindow = {
       id: makeWindowId(),
       appId,
-      title: getAppTitle(appId),
+      title: customTitle ?? getAppTitle(appId),
       x,
       y,
-      width: size.w,
-      height: size.h,
+      width: winW,
+      height: winH,
       isMinimized: false,
       isMaximized: mobile,
       isFocused: true,

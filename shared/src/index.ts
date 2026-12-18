@@ -198,6 +198,9 @@ export type BuiltinAppId =
   | 'diff'
   | 'system-monitor'
   | 'nodes'
+  | 'im'
+  | 'im-chat'
+  | 'im-group-chat'
   | 'quick-notes'
   | 'pomodoro'
   | 'world-clock'
@@ -704,6 +707,22 @@ export interface AgentDefinition {
   llmModelId?: string;
   /** 可选：在哪台节点服务器上执行（节点 id、名称或标签）。设置后由节点子智能体执行，而不是 X 进程内 */
   node?: string;
+  /** 可选：好友列表头像（Emoji 或短字符） */
+  avatar?: string;
+  /** 可选：QQ 风格个性签名/一句话简介 */
+  signature?: string;
+  /** 可选：成为好友后主动发送的第一句开场白 */
+  greeting?: string;
+  /** 是否启用该 Bot 的独立记忆（默认 true） */
+  memoryEnabled?: boolean;
+  /** 绑定的技能 ID 列表（为空则继承全部可见技能） */
+  skillIds?: string[];
+  /** 绑定的能力插件/领域 ID 列表（如 web, file, shell, email, node, memory） */
+  pluginIds?: string[];
+  /** 绑定的 MCP 服务器 ID 列表（启用对应的 mcp.<id>.* 工具） */
+  mcpServerIds?: string[];
+  /** 是否允许该 Bot 主动跟进/提醒 */
+  proactiveEnabled?: boolean;
   createdAt: number;
   updatedAt: number;
 }

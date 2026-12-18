@@ -12,6 +12,7 @@ export const CORE_APP_IDS = new Set<BuiltinAppId>([
   'terminal',
   'browser',
   'chat',
+  'im',
   'x',
   'text-editor',
   'settings',
@@ -60,6 +61,9 @@ const BUILTIN_MANIFESTS_RAW: AppManifest[] = [
   { id: 'diff', name: getAppName('diff'), description: getAppDescription('diff'), source: 'builtin', icon: 'GitCompare' },
   { id: 'system-monitor', name: getAppName('system-monitor'), description: getAppDescription('system-monitor'), source: 'builtin', icon: 'Activity' },
   { id: 'nodes', name: getAppName('nodes'), description: getAppDescription('nodes'), source: 'builtin', icon: 'Server' },
+  { id: 'im', name: getAppName('im'), description: getAppDescription('im'), source: 'builtin', icon: 'Users', defaultSize: { width: 320, height: 700 } },
+  { id: 'im-chat', name: getAppName('im-chat'), description: getAppDescription('im-chat'), source: 'builtin', icon: 'MessageSquare', defaultSize: { width: 560, height: 520 } },
+  { id: 'im-group-chat', name: getAppName('im-group-chat'), description: getAppDescription('im-group-chat'), source: 'builtin', icon: 'Users', defaultSize: { width: 660, height: 540 } },
   { id: 'quick-notes', name: getAppName('quick-notes'), description: getAppDescription('quick-notes'), source: 'builtin', icon: 'StickyNote' },
   { id: 'pomodoro', name: getAppName('pomodoro'), description: getAppDescription('pomodoro'), source: 'builtin', icon: 'Timer' },
   { id: 'world-clock', name: getAppName('world-clock'), description: getAppDescription('world-clock'), source: 'builtin', icon: 'Globe' },
@@ -121,6 +125,9 @@ const DEFAULT_SIZES: Record<BuiltinAppId, { width: number; height: number }> = {
   diff: { width: 900, height: 640 },
   'system-monitor': { width: 680, height: 560 },
   nodes: { width: 900, height: 640 },
+  im: { width: 320, height: 700 },
+  'im-chat': { width: 560, height: 520 },
+  'im-group-chat': { width: 660, height: 540 },
   'quick-notes': { width: 720, height: 540 },
   'pomodoro': { width: 400, height: 560 },
   'world-clock': { width: 560, height: 500 },
@@ -162,6 +169,9 @@ function getBuiltinPermissions(id: BuiltinAppId): string[] {
     case 'x':
     case 'agent-manager':
     case 'nodes':
+    case 'im':
+    case 'im-chat':
+    case 'im-group-chat':
       return ['llm', 'tools.execute'];
     case 'email':
       return ['network', 'email.read', 'email.send'];

@@ -97,9 +97,8 @@ export const AppWindowFrame = React.memo(function AppWindowFrame({ window: win }
         left: 0,
         top: 0,
         width: '100%',
-        height: isMobileWindow
-          ? '100%'
-          : 'calc(100% - var(--taskbar-height, 52px))',
+        // 窗口区域本身已在任务栏之上结束，再扣任务栏高度会在底部空出一条。
+        height: '100%',
         zIndex: win.zIndex,
         paddingTop: isMobileWindow ? 'env(safe-area-inset-top)' : undefined,
         ...dragStyle,

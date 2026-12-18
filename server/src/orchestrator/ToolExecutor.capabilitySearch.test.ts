@@ -76,4 +76,27 @@ describe('ToolExecutor capability.search', () => {
     const names = out.matches.map((m) => m.name);
     expect(names).toContain('grep');
   });
+
+  it('只返回本次运行可用的工具，不推荐套餐外的工具', async () => {
+    const step = {
+      id: 's-plan', taskId: 't1', action: '搜索', toolName: 'capability.search',
+      toolInput: { query: 'PDF 解析 提取文本' }, status: 'pending' as const, riskLevel: 'low' as const,
+    };
+    const call = await executor.execute(step, 'container', { scheduledToolNames: ['file.extract_text', 'capability.load'] });
+    const names = (call.output as { matches: Array<{ name: string }> }).matches.map((m) => m.name);
+    expect(names).toContain('file.extract_text');
+    expect(names).not.toContain('file.parse');
+  });
+
+  it('capability.load 对不可用的工具如实说明，不声称已加载', async () => {
+    const step = {
+      id: 's-load', taskId: 't1', action: '加载', toolName: 'capability.load',
+      toolInput: { names: ['file.parse', 'file.extract_text'] }, status: 'pending' as const, riskLevel: 'low' as const,
+    };
+    const call = await executor.execute(step, 'container', { scheduledToolNames: ['file.extract_text'] });
+    const out = call.output as { loaded: string[]; unavailable: string[]; message: string };
+    expect(out.loaded).toEqual(['file.extract_text']);
+    expect(out.unavailable).toEqual(['file.parse']);
+    expect(out.message).toContain('file.parse');
+  });
 });

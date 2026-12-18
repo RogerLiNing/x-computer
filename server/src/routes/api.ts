@@ -99,6 +99,10 @@ import type { ChannelOrigin } from '../messaging/channelIdentity.js';
 import type { PluginRegistry } from '../plugins/PluginRegistry.js';
 import { LivingAIKernel } from '../living-ai/LivingAIKernel.js';
 import { createLivingAIRouter } from './livingAI.js';
+import { PersonalAgentService } from '../personal-agent/PersonalAgentService.js';
+import { createPersonalAgentRouter } from './personalAgent.js';
+import { WorkGroupService } from '../im-groups/WorkGroupService.js';
+import { createWorkGroupsRouter } from './workGroups.js';
 
 const MEMORY_DIR = 'memory';
 
@@ -314,7 +318,7 @@ export function createApiRouter(
   const productivityEnabled = enabled('productivity');
   const mcpEnabled = enabled('mcp');
 
-  if (autonomyEnabled) router.use(createAgentsRouter(orchestrator, db));
+  if (autonomyEnabled) router.use(createAgentsRouter(orchestrator, db, (uid) => resolveLLMCredentials(uid, db, subscriptionService)));
   let sharedChatRuns: ChatRunService | undefined;
   let occurrences: ScheduledOccurrenceService | undefined;
   if (db) router.use(createSchedulerRouter(db, () => occurrences));
@@ -469,6 +473,72 @@ export function createApiRouter(
     }
   }
 
+  const personalAgentService = db
+    ? new PersonalAgentService({
+        db,
+        getLLMConfig: (userId) => getLLMConfigForScheduler(userId),
+      })
+    : null;
+  if (personalAgentService) {
+    router.use('/personal-agent', createPersonalAgentRouter(personalAgentService));
+    registerHook('chat_round_complete', async (payload) => {
+      await personalAgentService.observeChatRound({
+        userId: payload.userId,
+        sessionId: payload.sessionId,
+        lastUserMessage: payload.lastUserMessage,
+        assistantReply: payload.lastAssistantContent,
+      });
+    });
+    if (process.env.NODE_ENV !== 'test' && backgroundAutostart) {
+      personalAgentService.start();
+    }
+  }
+
+  const workGroupService = db
+    ? new WorkGroupService({
+        db,
+        getLLMConfig: (userId) => getLLMConfigForScheduler(userId),
+        personalAgentService,
+      })
+    : null;
+  if (workGroupService) {
+    router.use('/im/groups', createWorkGroupsRouter(workGroupService));
+    orchestrator.registerDynamicTool(
+      {
+        name: 'x.create_work_group',
+        displayName: '主脑拉群派活',
+        domain: ['agent', 'chat'],
+        riskLevel: 'low',
+        requiredPermissions: [],
+        description:
+          '当用户交代一个适合多个 Bot 协作完成的任务时，主脑（主管）可以自动拉起一个项目群聊，邀请合适的 Bot 好友进群分工干活；群内 Bot 有疑问时主管自动代答，遇到需要用户拍板的决策时自动暂停并通过桌面/QQ/邮件请示用户。',
+        parameters: [
+          { name: 'goal', type: 'string', description: '本次拉群要完成的总目标', required: true },
+          { name: 'title', type: 'string', description: '可选：群名称（不填自动根据目标生成）', required: false },
+          { name: 'bot_ids', type: 'array', description: '可选：指定要拉进群的 Bot ID 列表，不填则由主管自动挑选', required: false },
+        ],
+      },
+      async (input, context) => {
+        const uid = (context as { userId?: string } | undefined)?.userId;
+        if (!uid || uid === 'anonymous') throw new Error('请先登录后再拉群协作');
+        const goal = typeof input.goal === 'string' ? input.goal.trim() : '';
+        if (!goal) throw new Error('goal 不能为空');
+        const title = typeof input.title === 'string' ? input.title.trim() || undefined : undefined;
+        const botIds = Array.isArray(input.bot_ids)
+          ? input.bot_ids.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          : undefined;
+        const group = await workGroupService.createGroup(uid, { goal, title, botIds });
+        return {
+          ok: true,
+          groupId: group.id,
+          title: group.title,
+          members: group.members.map((m) => `${m.avatar} ${m.name}（${m.role}）`),
+          message: `已创建项目群「${group.title}」并拉入 ${group.members.filter((m) => m.kind === 'bot').length} 位 Bot 好友开始协作。你可以打开桌面「好友」应用进群围观；如遇关键决策需要你拍板，我会暂停并通过 QQ/邮件通知你。`,
+        };
+      },
+    );
+  }
+
   const ensureUserMcpForScheduler =
     mcpEnabled && userSandboxManager && db
       ? (uid: string) =>
@@ -600,7 +670,19 @@ export function createApiRouter(
   occurrences = db ? new ScheduledOccurrenceService({
     db, getRuns: () => sharedChatRuns, getSystemPrompt: getSystemPromptForScheduler, sendChannelReply: channelTransport?.send, validateChannelReply: channelTransport?.validate,
     getLLMConfig: getLLMConfigForScheduler, ensureUserMcp: ensureUserMcpForScheduler,
-    onCompleted: async job => { if (job.actionFingerprint) await db!.insertHandledEvent(job.userId, job.actionFingerprint); },
+    onCompleted: async job => {
+      if (job.actionFingerprint) await db!.insertHandledEvent(job.userId, job.actionFingerprint);
+      if (personalAgentService && !job.channelReply) {
+        void personalAgentService.notifyEvent({
+          userId: job.userId,
+          title: `后台任务已完成：${(job.name || job.intent).slice(0, 60)}`,
+          body: `你安排的定时/后台任务「${(job.name || job.intent).slice(0, 120)}」已执行完成，可以点击查看结果。`,
+          priority: 'normal',
+          source: 'scheduler',
+          dedupeKey: `scheduled-job:${job.id}`,
+        });
+      }
+    },
   }) : undefined;
 
   if (occurrences) {

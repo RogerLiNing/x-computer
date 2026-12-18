@@ -6,6 +6,12 @@ import { getAssembledSystemPrompt, CORE_SYSTEM_PROMPT, formatCapabilitiesSummary
 import { listAllCapabilities } from '../capabilities/CapabilityRegistry.js';
 import { getDiscoveredSkills, getModelVisibleSkills } from '../skills/discovery.js';
 import { loadAgentsFromDb } from './agents.js';
+import {
+  captureBotMemoryFromMessage,
+  formatBotMemoryPrompt,
+  loadBotMemories,
+  resolveBotAllowedTools,
+} from '../agents/botMemory.js';
 import { ensureUserMcpLoaded } from '../mcp/loadAndRegister.js';
 import { loadDefaultConfig, getToolLoadingMode } from '../config/defaultConfig.js';
 import { truncateChatMessages, MAX_CHAT_MESSAGES } from '../utils/chatContext.js';
@@ -984,8 +990,37 @@ export function createChatRouter(
           res.status(400).json({ error: '未找到该智能体' });
           return;
         }
-        systemPrompt = agent.systemPrompt + '\n\n' + TOOL_USE_MANDATE + MEMORY_TOOL_MANDATE;
-        allowedToolNames = agent.toolNames?.length ? agent.toolNames : undefined;
+        const memoryEnabled = agent.memoryEnabled !== false;
+        // 精简上下文：仅注入该 Bot 最近精炼的专属记忆（全局记忆按需通过 memory.search 检索）
+        const botMemories = memoryEnabled ? await loadBotMemories(db, userId, agent.id) : [];
+        const botMemoryBlock = formatBotMemoryPrompt(botMemories);
+
+        // 精简技能：仅注入该 Bot 显式绑定的技能（最多 6 个，每条一行简述），未绑定则不占上下文
+        let skillsBlock = '';
+        if (agent.skillIds && agent.skillIds.length > 0) {
+          const allVisibleSkills = getModelVisibleSkills(userId);
+          const boundSkills = allVisibleSkills
+            .filter((s) => agent.skillIds!.includes(s.id) || agent.skillIds!.includes(s.name))
+            .slice(0, 6);
+          if (boundSkills.length > 0) {
+            skillsBlock =
+              '## 已绑定技能\n' +
+              boundSkills
+                .map((s) => `- ${s.name}: ${(s.description ?? '').replace(/\s+/g, ' ').slice(0, 60)}`)
+                .join('\n');
+          }
+        }
+
+        const allToolNames = orchestrator.getTools(userId).map((t) => t.name);
+        allowedToolNames = resolveBotAllowedTools(allToolNames, agent);
+
+        const parts = [
+          agent.systemPrompt,
+          botMemoryBlock,
+          skillsBlock,
+          '需要额外工具时先用 capability.search / capability.load 按需加载；回答直接简洁。',
+        ].filter(Boolean);
+        systemPrompt = parts.join('\n\n');
         sceneId = 'normal_chat';
       } else {
         const [learnedPrompt, evolvedCorePrompt, basePrompt, assistantPrompt, timeline, livingContext, memoryIndex] = await Promise.all([
@@ -1097,9 +1132,20 @@ export function createChatRouter(
           const executed = await runs.launch(userId, run.id);
           const settled = await runs.get(userId, run.id);
           send('done', { ...settled, runId: run.id, serverPersisted: true });
-          if (executed && settled.status === 'completed' && sceneId === 'x_direct') fireHook('x_chat_round_complete', {
-            userId, lastUserMessage, lastAssistantContent: settled.content,
-          });
+          if (executed && settled.status === 'completed') {
+            if (agentId && userId && userId !== 'anonymous') {
+              void captureBotMemoryFromMessage(db, userId, agentId, lastUserMessage).catch(() => {});
+            }
+            fireHook('chat_round_complete', {
+              userId,
+              sessionId: run.sessionId,
+              lastUserMessage,
+              lastAssistantContent: settled.content,
+            });
+            if (sceneId === 'x_direct') fireHook('x_chat_round_complete', {
+              userId, lastUserMessage, lastAssistantContent: settled.content,
+            });
+          }
           if (executed && settled.status === 'completed' && shouldConsiderForMemory(lastUserMessage, settled.content)) {
             setImmediate(() => {
               void (async () => {
