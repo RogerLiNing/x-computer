@@ -9,6 +9,12 @@
 
 FROM node:20-alpine
 
+# 生产机在国内时由部署脚本传入 mirrors.aliyun.com；留空则继续用官方源。
+ARG ALPINE_MIRROR=
+RUN if [ -n "$ALPINE_MIRROR" ]; then \
+      sed -i "s/dl-cdn.alpinelinux.org/${ALPINE_MIRROR}/g" /etc/apk/repositories; \
+    fi
+
 # 系统工具 + 编译依赖（npm 安装原生模块需要）+ Python 常用库
 RUN apk add --no-cache \
     python3 \

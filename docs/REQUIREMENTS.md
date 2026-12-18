@@ -2,7 +2,7 @@
 
 本文档以**需求表**形式记录所有功能需求，用于项目化管理和迭代规划。当你提供新需求时，我会先评估、录入本表并标注状态与优先级，再按优先级安排开发；开发过程中更新状态，完成后标记「已完成」。
 
-**最后更新**：2026-12-18（R071 新增：TTL 安全文件夹）。
+**最后更新**：2026-12-18（R076 新增：TTL 安全文件夹）。
 
 ---
 
@@ -107,7 +107,12 @@
 | R068 | 渠道设置 Tab 化重构：设置侧边栏「通知/邮件」改为「渠道」；内部使用子 Tab 管理 Email、WhatsApp、QQ、Telegram、Discord、Slack 六大渠道配置；各渠道配置独立加载与保存 | 已完成 | P2 | 2026-03-09 | 2026-03-12 | SettingsTab notify→channels；ChannelsSettings 容器 + 子 Tab；qq_config/telegram_config 等加入 EMPTY_OBJECT_KEYS，首次打开免 404；SettingsApp MCP 区 JSX 结构修复 |
 | R069 | Admin 角色与全局管理：新增 admin，用于管理注册用户和全局管理；配置指定 admin 邮箱（admin.emails）；requireAdmin 中间件保护 /api/admin/*；AdminApp 用户列表、封禁/解封、系统概览；R059 管理后台可基于此扩展 | 已完成 | P2 | 2026-03-12 | 2026-03-12 | adminConfig、requireAdmin、admin 路由、AdminApp、adminStore；详见 docs/ADMIN_PLAN.md |
 | R070 | 专属视觉识别（VI）：Signal Ink 色彩/字体体系；每应用独立桌面图标色板与几何字形；五套可切换桌面墙纸；品牌标统一用于状态栏/任务栏/登录/锁屏；设置→通用可选墙纸 | 已完成 | P1 | 2026-12-18 | 2026-12-18 | frontend/src/brand/*；docs/VISUAL_IDENTITY.md；墙纸键 wallpaper_id |
-| R071 | TTL 安全文件夹：可创建带存活时限的文件夹（如 5/10/30 分钟、1 小时）；任何文件进入后开始计时，到期自动删除；用于临时敏感文件 | 已完成 | P1 | 2026-12-18 | 2026-12-18 | `.x-ttl.json` 元数据；写入/移入登记；TtlFolderSweeper 定时清理；文件管理器 Timer 入口；ttlFolder.test.ts + api.test |
+| R071 | IM 列表 Bot 来消息头像闪动：Bot 发送消息后，IM 好友/消息列表中对应头像像 QQ 一样闪动，打开该会话后停止 | 已完成 | P1 | 2026-12-18 | 2026-12-18 | 消息列表与好友分组列表头像闪动；当前正在查看的会话不闪；个人助理/X 主脑/QQ 渠道/自定义 Bot 均覆盖；frontend/src/utils/imBotAttention.ts |
+| R072 | 个人助理上线后要主动找用户，并记下与该用户相关的互动：错过晨间窗口后当天仍补发简报；主动消息写入已有 IM 会话；对话后保留最近互动供后续简报使用；完成的对话写入当日记忆日志 | 已完成 | P1 | 2026-12-18 | 2026-12-18 | 线上已补发 2026-12-18 晨间简报到个人助理 IM 会话，并写入 `memory/2026-12-18.md`。借鉴 open-duet / OpenMausBot 的当日轮次日志与错过日程补跑 |
+| R073 | 个人助理在听到新情况后，按类似 Jev 的方式判断是否该主动帮用户：即使用户没有开口要这件事，也先自己调研或整理，再把具体结果告诉用户。例如用户说去深圳工作后，提醒其可能申请的人才补助。主动办事由对话等新情况触发，不做定时巡检 | 已完成 | P1 | 2026-12-18 | 2026-12-18 | 对话结束后先做结构化判断；把握足够才搜索并整理，再写入个人助理会话。同一机会不重复打扰。本地测试已覆盖深圳补助由对话触发 |
+| R074 | 评估并按需预置外部 Agent Skills：审查 openai/skills、vercel-labs/skills、anthropics/skills、mattpocock/skills、openai/plugins，只把许可证允许、格式兼容、且适合 X-Computer 运行环境的技能扁平拷入 `skills/`；不整库导入 | 待开发 | P2 | 2026-12-18 | 2026-12-18 | 评估结论：格式大体兼容，但不能整库预置。优先补 Anthropic 尚未内置且 Apache 2.0 的技能，并刷新已内置办公技能到上游 Apache 版本；mattpocock/skills 可精选 MIT 工程/效率技能；openai/skills 已弃用；vercel-labs/skills 是 CLI；openai/plugins 体量大、许可证混杂、大量依赖 Codex/MCP。待确认后再安装 |
+| R075 | IM 未读徽标与工具调用展示：点开有新消息的会话后徽标消失；Bot 对话里的工具调用纵向排列，完成后停止转圈 | 已完成 | P1 | 2026-12-18 | 2026-12-18 | 打开会话即清未读（列表、侧栏、个人助理/X/QQ）；工具事件对齐 tool_complete |
+| R076 | TTL 安全文件夹：可创建带存活时限的文件夹（如 5/10/30 分钟、1 小时）；任何文件进入后开始计时，到期自动删除；用于临时敏感文件 | 已完成 | P1 | 2026-12-18 | 2026-12-18 | `.x-ttl.json` 元数据；写入/移入登记；TtlFolderSweeper 定时清理；文件管理器 Timer 入口；ttlFolder.test.ts + api.test |
 
 *新需求按上述流程追加；完成或状态变更时更新本表与关联文档。*
 

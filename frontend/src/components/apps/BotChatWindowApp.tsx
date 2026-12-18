@@ -8,10 +8,11 @@ import {
   useImChatStore,
   type AttachedFileItem,
   type ChatBubble,
-  type ToolStep,
 } from '@/store/imChatStore';
 import { MarkdownContent, MarkdownWithThink } from '@/components/shared';
 import { BotCapabilitiesDrawer } from './BotCapabilitiesDrawer';
+import { acknowledgeOpenedBot, clearBotFlashIfViewing, notifyIncomingBotMessage } from '@/utils/imBotAttention';
+import { applyBotToolEvent, finishRunningToolSteps } from '@/utils/imToolSteps';
 import {
   Bot,
   Check,
@@ -91,6 +92,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
 
   const closeWindow = useDesktopStore((s) => s.closeWindow);
   const openApp = useDesktopStore((s) => s.openApp);
+  const windows = useDesktopStore((s) => s.windows);
 
   // 确保首次通过 metadata 打开时写入 tab 列表
   useEffect(() => {
@@ -111,6 +113,10 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
       });
     }
   }, [metadata, openTab]);
+
+  useEffect(() => {
+    clearBotFlashIfViewing(activeBotId);
+  }, [activeBotId, windows]);
 
   const currentTab = tabs.find((t) => t.botId === activeBotId) ?? tabs[0];
   const botId = currentTab?.botId ?? String(metadata?.botId ?? 'builtin-personal');
@@ -306,10 +312,11 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
         return [...prev, { id: detail.message!.id, role: 'assistant', content: detail.message!.content }];
       });
       scrollToBottom();
+      notifyIncomingBotMessage(botId);
     };
     window.addEventListener('x:reminder-arrived', onReminder);
     return () => window.removeEventListener('x:reminder-arrived', onReminder);
-  }, [sessionId, scrollToBottom]);
+  }, [botId, sessionId, scrollToBottom]);
 
   const resolveModelSelection = (): { providerId: string; modelId: string } | null => {
     const def = llmConfig?.defaultByModality?.chat;
@@ -493,29 +500,14 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
         (ev) => {
           if (ev.type === 'tool_start' && ev.toolName) {
             setBotStreaming(targetBotId, { activeTool: ev.toolName });
-            const stepId = ev.id || `ts-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
             setBotMessages(targetBotId, (prev) =>
-              prev.map((m) => {
-                if (m.id !== assistantId) return m;
-                const steps = m.toolSteps ?? [];
-                if (steps.some((s) => s.id === stepId)) return m;
-                return { ...m, toolSteps: [...steps, { id: stepId, name: ev.toolName!, status: 'running' }] };
-              }),
+              prev.map((m) => (m.id === assistantId ? { ...m, toolSteps: applyBotToolEvent(m.toolSteps ?? [], ev) } : m)),
             );
             if (useImChatStore.getState().activeBotId === targetBotId) scrollToBottom();
-          } else if (ev.type === 'tool_end' || ev.type === 'tool_error') {
+          } else if (ev.type === 'tool_complete' || ev.type === 'tool_end' || ev.type === 'tool_error') {
             setBotStreaming(targetBotId, { activeTool: null });
-            const failed = ev.type === 'tool_error' || Boolean(ev.error);
             setBotMessages(targetBotId, (prev) =>
-              prev.map((m) => {
-                if (m.id !== assistantId || !m.toolSteps?.length) return m;
-                const nextSteps = m.toolSteps.map((s) =>
-                  (ev.id && s.id === ev.id) || (!ev.id && s.status === 'running' && (!ev.toolName || s.name === ev.toolName))
-                    ? { ...s, status: (failed ? 'error' : 'done') as ToolStep['status'], duration: ev.duration }
-                    : s,
-                );
-                return { ...m, toolSteps: nextSteps };
-              }),
+              prev.map((m) => (m.id === assistantId ? { ...m, toolSteps: applyBotToolEvent(m.toolSteps ?? [], ev) } : m)),
             );
           }
         },
@@ -536,6 +528,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
         );
         updateTabMeta(targetBotId, { lastPreview: res.content.slice(0, 36), lastTime: Date.now() });
         incrementTabUnreadIfInactive(targetBotId);
+        notifyIncomingBotMessage(targetBotId);
       }
     } catch (err) {
       if ((err as Error)?.name !== 'AbortError') {
@@ -544,6 +537,14 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
         setBotMessages(targetBotId, (prev) => prev.filter((m) => !(m.id === assistantId && !m.content)));
       }
     } finally {
+      const aborted = controller.signal.aborted;
+      setBotMessages(targetBotId, (prev) =>
+        prev.map((m) =>
+          m.id === assistantId && m.toolSteps
+            ? { ...m, toolSteps: finishRunningToolSteps(m.toolSteps, aborted ? 'error' : 'done') }
+            : m,
+        ),
+      );
       setBotAbortController(targetBotId, null);
       setBotStreaming(targetBotId, { sending: false, activeTool: null });
       if (useImChatStore.getState().activeBotId === targetBotId) scrollToBottom();
@@ -688,9 +689,8 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
                 <div
                   key={t.botId}
                   onClick={() => {
-                    if (t.botId !== botId) {
-                      setActiveBot(t.botId);
-                    }
+                    if (t.botId !== botId) setActiveBot(t.botId);
+                    else acknowledgeOpenedBot(t.botId);
                   }}
                   role="button"
                   tabIndex={0}
@@ -877,11 +877,11 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
                 <div className={`max-w-[82%] flex flex-col gap-1.5 ${isUser ? 'items-end' : 'items-start'}`}>
                   {/* 精致紧凑的工具调用进度胶囊 */}
                   {!isUser && hasToolSteps && (
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-col items-stretch gap-1 w-full min-w-[160px]">
                       {m.toolSteps!.map((step) => (
                         <div
                           key={step.id}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
+                          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
                             step.status === 'running'
                               ? 'bg-[#222226] border-[#0099ff]/35 text-zinc-200'
                               : step.status === 'error'

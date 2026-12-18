@@ -402,8 +402,9 @@ ${SSH_PREFIX}ssh $SSH_OPTS $SSH_PORT_OPT $SSH_KEY_OPT "$DEPLOY_HOST" "export LC_
   # 重启服务
   echo '>>> 重启服务'
   pm2 delete x-computer 2>/dev/null || true
-  # 彻底清理端口 4000 上的旧进程，防止 EADDRINUSE
-  fuser -k 4000/tcp 2>/dev/null || true
+  # 只清理本应用端口。frp 上 4000 是其他服务，生产环境通过 env.PORT 指定。
+  APP_PORT="\${PORT:-4000}"
+  fuser -k "\$APP_PORT/tcp" 2>/dev/null || true
   sleep 1
   X_COMPUTER_WORKSPACE=$DEPLOY_PATH pm2 start server/dist/server/src/index.js --name x-computer --interpreter node --cwd $DEPLOY_PATH
   pm2 delete x-computer-workflow 2>/dev/null || true
