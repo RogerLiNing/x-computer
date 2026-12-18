@@ -4,7 +4,8 @@
  * 模式：
  * - 主管（X 主脑）根据任务目标拉群并邀请合适的 Bot 好友进群分工；
  * - Bot 在群里干活，遇到技术/细节疑问直接 @主管 提问，主管在群里回答；
- * - 遇到需要用户拍板的决策时，群任务暂停（waiting_user），并通过桌面弹窗 + QQ / 邮件等外渠请示用户；
+ * - 任务里的公开网页由群自己读取，缺页面、缺抓取能力这类执行问题由主管处理，不升级给用户；
+ * - 只有预算、对外发布、不可逆操作或真正的业务二选一才暂停（waiting_user），并通过桌面弹窗 + QQ / 邮件等外渠请示用户；
  * - 用户回复决策后，群任务自动恢复继续推进直到产出总结。
  */
 
@@ -57,12 +58,15 @@ export interface WorkGroupPlanStep {
   qaRounds: number;
 }
 
+export type DecisionSelectionMode = 'single' | 'multiple';
+
 export interface PendingUserDecision {
   id: string;
   stepId: string;
   question: string;
   context?: string;
   options?: string[];
+  selectionMode?: DecisionSelectionMode;
   askedByBotId?: string;
   askedByBotName?: string;
   notifiedChannels: string[];

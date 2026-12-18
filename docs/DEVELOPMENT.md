@@ -343,6 +343,11 @@ x-computer/
 | POST | /api/x/cancel-group-run | 请求停止当前用户正在执行的群组任务（x.run_group 在每名成员间检查）。需登录。返回 `{ success, message }` |
 | GET | /api/x/group-run-history | 群组执行记录（对话与工作过程）。Query: groupId（可选）、limit（默认 30，最大 50）。需登录。返回 `{ runs: GroupRunRecord[] }` |
 | POST | /api/llm/import-models | 从提供商 baseUrl 请求 /models 或 /v1/models 导入模型列表（服务端代理，避免浏览器 CORS）。Body: `{ baseUrl, apiKey? }`。需登录。返回 `{ models: [{ id, name? }] }` |
+| GET | /api/im/groups | 项目群列表。需登录。若某群卡在“请用户提供网页/开放抓取”这类执行问题上，会自动恢复并由群内 Bot 自己读取公开页面 |
+| GET | /api/im/groups/:id | 项目群详情。需登录。执行类等待同样会自动恢复 |
+| POST | /api/im/groups | 创建项目群。Body: `{ goal, title?, botIds? }`。需登录 |
+| POST | /api/im/groups/:id/reply | 用户在群里回复。Body: `{ content }`。拍板时可提交点选结果、多选结果或自定义补充；要求 Bot 自己干活的指示不会被记成拍板决定 |
+| DELETE | /api/im/groups/:id | 删除项目群。需登录 |
 
 ### 8.2 文件系统 (/api/fs)
 

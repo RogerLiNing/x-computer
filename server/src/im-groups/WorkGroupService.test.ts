@@ -124,6 +124,8 @@ describe('WorkGroupService supervisor orchestration', () => {
     // 应当停在等待用户拍板状态
     expect(pausedGroup.status).toBe('waiting_user');
     expect(pausedGroup.pendingDecision?.question).toContain('99 元还是 199 元');
+    expect(pausedGroup.pendingDecision?.options).toEqual(['定 99 元快速获客', '定 199 元保毛利']);
+    expect(pausedGroup.pendingDecision?.selectionMode).toBe('single');
     expect(pausedGroup.pendingDecision?.notifiedChannels).toEqual(expect.arrayContaining(['web_group', 'qq', 'email']));
     // 确认发生了：Bot 提问主管 + 主管解答 + Bot1 完成 + 主管暂停请示用户
     expect(pausedGroup.messages.some((m) => m.type === 'question_to_supervisor')).toBe(true);
@@ -146,5 +148,174 @@ describe('WorkGroupService supervisor orchestration', () => {
     expect(finishedGroup.plan.every((s) => s.status === 'done')).toBe(true);
     expect(finishedGroup.messages.some((m) => m.type === 'user_decision')).toBe(true);
     expect(finishedGroup.messages.some((m) => m.type === 'summary')).toBe(true);
+  });
+
+  it('reads public pages itself and does not ask the user when a bot cannot browse', async () => {
+    const fake = createFakeDb();
+    const fetchPage = vi.fn(async (url: string) => {
+      if (url.includes('github.com/trending')) {
+        return {
+          url,
+          text: 'Today trending: acme/rocket',
+          html: '<h2><a href="/acme/rocket">acme / rocket</a></h2>',
+        };
+      }
+      if (url.includes('raw.githubusercontent.com/acme/rocket')) {
+        return { url, text: 'Rocket is a CLI for launching demos.' };
+      }
+      return { url, text: 'page' };
+    });
+
+    const llmCall = vi.fn(async ({ systemPrompt, userPrompt }: { systemPrompt: string; userPrompt: string }) => {
+      if (systemPrompt.includes('正在给群里的 Bot 团队分工')) {
+        return JSON.stringify({
+          steps: [{ botId: 'virtual-researcher', task: '读取 GitHub Trending 并总结仓库内容' }],
+        });
+      }
+      if (systemPrompt.includes('所有 Bot 成员已经完成各自任务')) {
+        return '已根据 Trending 页面和仓库 README 完成今日总结。';
+      }
+      if (userPrompt.includes('Rocket is a CLI')) {
+        return JSON.stringify({
+          status: 'done',
+          message: '今日 Trending 重点仓库是 acme/rocket，README 说明它是用来启动演示的 CLI。',
+        });
+      }
+      return JSON.stringify({
+        status: 'need_user_decision',
+        question: '请提供今日 GitHub Trending 的原始 HTML或完整仓库清单，或开放只读网页访问权限',
+        options: ['方案A：请老板提供清单', '方案B：开放网页访问'],
+        message: '当前环境没有网页工具，无法抓取',
+      });
+    });
+
+    const service = new WorkGroupService({
+      db: fake.db,
+      broadcast: vi.fn(),
+      llmCall,
+      fetchPage,
+    });
+
+    const group = await service.createGroup('u1', {
+      goal: '每天总结 https://github.com/trending 上面的GitHub仓库，还需要进入仓库看具体内容。',
+      awaitSettlement: true,
+    });
+
+    expect(fetchPage).toHaveBeenCalled();
+    expect(group.status).toBe('completed');
+    expect(group.pendingDecision).toBeNull();
+    expect(group.messages.some((m) => m.type === 'decision_request')).toBe(false);
+    expect(group.messages.some((m) => m.content.includes('acme/rocket'))).toBe(true);
+  });
+
+  it('treats a user complaint as an instruction and resumes without asking again', async () => {
+    const fake = createFakeDb();
+    await fake.db.setConfig(
+      'u1',
+      'im_work_groups_v1',
+      JSON.stringify([
+        {
+          id: 'grp-stuck',
+          userId: 'u1',
+          title: '项目群 · 每天总结',
+          goal: '每天总结 https://github.com/trending',
+          status: 'waiting_user',
+          members: [],
+          plan: [
+            {
+              id: 'step-1',
+              botId: 'virtual-researcher',
+              botName: '情报调研员',
+              botAvatar: '🕵️',
+              botRole: '资料收集与分析',
+              systemPrompt: '你是情报调研员',
+              task: '抓取 GitHub Trending 并阅读仓库',
+              status: 'waiting_user',
+              qaRounds: 2,
+            },
+          ],
+          messages: [],
+          pendingDecision: {
+            id: 'dec-1',
+            stepId: 'step-1',
+            question: '请将今日 GitHub Trending 采集转交给具备 HTTP/网页工具的方案执行官',
+            notifiedChannels: ['web_group'],
+            createdAt: 1,
+          },
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ]),
+    );
+
+    const fetchPage = vi.fn(async (url: string) => ({
+      url,
+      text: url.includes('trending') ? 'trending list' : 'readme body',
+      html: url.includes('trending') ? '<a href="/acme/rocket">rocket</a>' : undefined,
+    }));
+    const llmCall = vi.fn(async ({ systemPrompt, userPrompt }: { systemPrompt: string; userPrompt: string }) => {
+      if (systemPrompt.includes('所有 Bot 成员已经完成各自任务')) return '总结完成';
+      if (userPrompt.includes('readme body') || userPrompt.includes('trending list')) {
+        return JSON.stringify({ status: 'done', message: '已自行读完 Trending 和仓库内容。' });
+      }
+      return JSON.stringify({
+        status: 'ask_supervisor',
+        question: '仍然没有网页工具，请老板提供页面内容',
+        message: '无法访问页面',
+      });
+    });
+
+    const service = new WorkGroupService({
+      db: fake.db,
+      broadcast: vi.fn(),
+      llmCall,
+      fetchPage,
+    });
+
+    const finished = await service.postUserReply(
+      'u1',
+      'grp-stuck',
+      '主管啊，你要让他们自己去访问页面，读取内容啊，你让我做什么给你',
+      { awaitSettlement: true },
+    );
+
+    expect(finished.status).toBe('completed');
+    expect(finished.messages.some((m) => m.type === 'user_decision')).toBe(false);
+    expect(finished.messages.some((m) => m.content.includes('收到你的要求'))).toBe(true);
+    expect(finished.messages.filter((m) => m.type === 'decision_request')).toHaveLength(0);
+  });
+
+  it('always offers clickable options when a real decision has none', async () => {
+    const fake = createFakeDb();
+    const llmCall = vi.fn(async ({ systemPrompt }: { systemPrompt: string }) => {
+      if (systemPrompt.includes('正在给群里的 Bot 团队分工')) {
+        return JSON.stringify({
+          steps: [{ botId: 'virtual-builder', task: '决定是否对外发布' }],
+        });
+      }
+      if (systemPrompt.includes('多人协作群')) {
+        return JSON.stringify({
+          status: 'need_user_decision',
+          question: '要不要对外发布这版方案？',
+          message: '对外发布需要老板确认',
+        });
+      }
+      return '不应走到总结';
+    });
+
+    const service = new WorkGroupService({
+      db: fake.db,
+      broadcast: vi.fn(),
+      llmCall,
+    });
+
+    const paused = await service.createGroup('u1', {
+      goal: '准备一版对外发布方案',
+      awaitSettlement: true,
+    });
+
+    expect(paused.status).toBe('waiting_user');
+    expect(paused.pendingDecision?.options?.length).toBeGreaterThanOrEqual(2);
+    expect(paused.pendingDecision?.selectionMode).toBe('single');
   });
 });

@@ -23,14 +23,21 @@ export function createWorkGroupsRouter(service: WorkGroupService): Router {
     const userId = getUserId(req);
     if (!userId) return res.status(401).json({ error: '请先登录' });
     const groups = await service.listGroups(userId);
+    for (const group of groups) {
+      if (service.isOperationalWait(group)) void service.resumeOperationalWait(userId, group.id);
+    }
     return res.json({ groups });
   });
 
   router.get('/:id', async (req: Request, res: Response) => {
     const userId = getUserId(req);
     if (!userId) return res.status(401).json({ error: '请先登录' });
-    const group = await service.getGroup(userId, String(req.params.id ?? ''));
+    const groupId = String(req.params.id ?? '');
+    let group = await service.getGroup(userId, groupId);
     if (!group) return res.status(404).json({ error: '群聊不存在' });
+    if (service.isOperationalWait(group)) {
+      group = (await service.resumeOperationalWait(userId, groupId)) ?? group;
+    }
     return res.json({ group });
   });
 
