@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/utils/api';
 import { MarkdownContent } from '@/components/shared';
+import { formatDecisionReply, resolveDecisionChoices } from '@/utils/imGroupDecision';
 import {
   AlertCircle,
   CheckCircle2,
@@ -40,6 +41,8 @@ export function GroupChatWindowApp({ metadata }: Props) {
   const [group, setGroup] = useState<WorkGroupData | null>(null);
   const [loading, setLoading] = useState(true);
   const [reply, setReply] = useState('');
+  const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
+  const [customDecision, setCustomDecision] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showSidebar, setShowSidebar] = useState(true);
@@ -68,6 +71,11 @@ export function GroupChatWindowApp({ metadata }: Props) {
   }, [load, scrollToBottom]);
 
   useEffect(() => {
+    setSelectedOptions([]);
+    setCustomDecision('');
+  }, [group?.pendingDecision?.id]);
+
+  useEffect(() => {
     if (!groupId) return;
     const onGroupEvent = (e: Event) => {
       const msg = (e as CustomEvent<{ type?: string; data?: { groupId?: string; id?: string } }>).detail;
@@ -86,6 +94,8 @@ export function GroupChatWindowApp({ metadata }: Props) {
     setSubmitting(true);
     setError(null);
     setReply('');
+    setSelectedOptions([]);
+    setCustomDecision('');
     try {
       const res = await api.replyWorkGroup(groupId, text);
       setGroup(res.group);
@@ -95,6 +105,22 @@ export function GroupChatWindowApp({ metadata }: Props) {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const decisionChoices = group?.pendingDecision ? resolveDecisionChoices(group.pendingDecision) : null;
+
+  const toggleOption = (option: string) => {
+    if (!decisionChoices) return;
+    if (decisionChoices.selectionMode === 'single') {
+      void handleSendReply(formatDecisionReply([option], customDecision));
+      return;
+    }
+    setSelectedOptions((prev) => (prev.includes(option) ? prev.filter((item) => item !== option) : [...prev, option]));
+  };
+
+  const submitDecision = () => {
+    const text = formatDecisionReply(selectedOptions, customDecision || reply);
+    void handleSendReply(text);
   };
 
   if (loading) {
@@ -155,34 +181,68 @@ export function GroupChatWindowApp({ metadata }: Props) {
       <div className="flex-1 flex min-h-0">
         <div className="flex-1 flex flex-col min-w-0">
           {/* 等你拍板横幅 */}
-          {group.status === 'waiting_user' && group.pendingDecision && (
+          {group.status === 'waiting_user' && group.pendingDecision && decisionChoices && (
             <div className="px-3.5 py-2.5 bg-amber-500/15 border-b border-amber-400/25 space-y-2">
               <div className="flex items-start gap-2">
                 <AlertCircle size={14} className="text-amber-300 shrink-0 mt-0.5" />
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold text-amber-100">
-                    ⏸️ 需要你拍板：{group.pendingDecision.question}
+                    需要你拍板：{group.pendingDecision.question}
                   </div>
                   <div className="text-[10px] text-amber-200/80 mt-0.5">
-                    已通过 {group.pendingDecision.notifiedChannels.join(' / ')} 通知你；点击下方选项或直接回复后，团队将自动恢复干活。
+                    {decisionChoices.selectionMode === 'multiple'
+                      ? '可多选，勾好后点确认。也可以自己补一句。'
+                      : '点一项即可继续。也可以自己补一句。'}
                   </div>
                 </div>
               </div>
-              {group.pendingDecision.options && group.pendingDecision.options.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pl-5">
-                  {group.pendingDecision.options.map((opt) => (
+              <div className="space-y-1.5 pl-5">
+                {decisionChoices.options.map((opt) => {
+                  const checked = selectedOptions.includes(opt);
+                  return (
                     <button
                       key={opt}
                       type="button"
                       disabled={submitting}
-                      onClick={() => void handleSendReply(opt)}
-                      className="px-2.5 py-1 rounded-lg bg-amber-400/25 hover:bg-amber-400/35 border border-amber-300/30 text-[11px] font-medium text-amber-50 disabled:opacity-50"
+                      onClick={() => toggleOption(opt)}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] font-medium disabled:opacity-50 ${
+                        checked
+                          ? 'bg-amber-400/40 border-amber-200/50 text-amber-50'
+                          : 'bg-amber-400/20 hover:bg-amber-400/30 border-amber-300/30 text-amber-50'
+                      }`}
                     >
-                      ✓ {opt}
+                      {decisionChoices.selectionMode === 'multiple' ? (checked ? '☑ ' : '☐ ') : ''}
+                      {opt}
                     </button>
-                  ))}
+                  );
+                })}
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <input
+                    type="text"
+                    value={customDecision}
+                    disabled={submitting}
+                    onChange={(e) => setCustomDecision(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) submitDecision();
+                    }}
+                    placeholder="其他，自己补一句…"
+                    className="flex-1 bg-black/30 border border-amber-300/25 rounded-lg px-2.5 py-1.5 text-[11px] text-desktop-text outline-none placeholder:text-amber-100/40"
+                  />
+                  <button
+                    type="button"
+                    disabled={
+                      submitting ||
+                      (decisionChoices.selectionMode === 'multiple'
+                        ? selectedOptions.length === 0 && !customDecision.trim()
+                        : !customDecision.trim())
+                    }
+                    onClick={submitDecision}
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-400/35 hover:bg-amber-400/45 border border-amber-300/30 text-[11px] font-medium text-amber-50 disabled:opacity-40"
+                  >
+                    确认
+                  </button>
                 </div>
-              )}
+              </div>
             </div>
           )}
 
@@ -266,7 +326,7 @@ export function GroupChatWindowApp({ metadata }: Props) {
               }}
               placeholder={
                 group.status === 'waiting_user'
-                  ? '输入你的拍板决定，发送后团队立即继续干活…'
+                  ? '也可以在这里自己补一句…'
                   : '在群里发一句话或补充要求…'
               }
               className="flex-1 bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-desktop-text outline-none placeholder:text-desktop-muted/50 focus:border-desktop-highlight/50"
