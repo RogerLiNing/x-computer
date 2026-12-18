@@ -13,6 +13,12 @@ import type { SpaceDb } from '../spaces/SpaceStore.js';
 import { resolveSandboxOwnerId } from '../middleware/sandboxOwner.js';
 import { contentRangeHeader, parseByteRange } from '../tooling/httpRange.js';
 import { getDownloadArchiveStore } from '../tooling/DownloadArchiveStore.js';
+import {
+  compressToZip,
+  defaultCompressDest,
+  defaultExtractDest,
+  extractZip,
+} from '../tooling/zipOps.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
 
@@ -239,6 +245,44 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
       });
     } catch (err: any) {
       res.status(400).json({ error: err.message || '打包失败' });
+    }
+  });
+
+  /** 沙箱内压缩：将选中路径打成 .zip 文件写入工作区 */
+  router.post('/compress', async (req, res) => {
+    try {
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const paths = Array.isArray(req.body?.paths) ? (req.body.paths as unknown[]).map(String) : [];
+      const dest =
+        typeof req.body?.dest === 'string' && req.body.dest.trim()
+          ? req.body.dest
+          : defaultCompressDest(paths);
+      const overwrite = req.body?.overwrite === true;
+      const result = await compressToZip(fs, paths, dest, { overwrite });
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      res.status(err?.code === 'EEXIST' ? 409 : 400).json({ error: err.message || '压缩失败' });
+    }
+  });
+
+  /** 沙箱内解压：将 .zip 解压到目标目录 */
+  router.post('/extract', async (req, res) => {
+    try {
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const archive = typeof req.body?.archive === 'string' ? req.body.archive : '';
+      if (!archive) {
+        res.status(400).json({ error: 'Missing archive' });
+        return;
+      }
+      const dest =
+        typeof req.body?.dest === 'string' && req.body.dest.trim()
+          ? req.body.dest
+          : defaultExtractDest(archive);
+      const overwrite = req.body?.overwrite === true;
+      const result = await extractZip(fs, archive, dest, { overwrite });
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || '解压失败' });
     }
   });
 
