@@ -52,7 +52,7 @@ export function createAppsRouter(
       res.json({app:restored});
     }catch{res.status(400).json({error:'恢复未完成；当前应用和存档未被覆盖，请重试'});}
   });
-  const legacyPolicy="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'";
+  const legacyPolicy="sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'";
   router.post('/apps/preview',async(req,res)=>{
     if(!previews)return res.status(503).json({error:'预览服务不可用'});
     try{

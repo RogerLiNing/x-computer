@@ -2,6 +2,8 @@
  * 简单数学验证码：服务端生成题目，客户端提交答案，用于防止自动化暴力破解。
  */
 
+import { randomBytes, randomInt } from 'node:crypto';
+
 const digits = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 const TTL_MS = 5 * 60 * 1000; // 5 分钟有效
 
@@ -21,9 +23,9 @@ function pruneExpired(): void {
 
 export function createCaptcha(): { id: string; question: string } {
   pruneExpired();
-  const a = digits[Math.floor(Math.random() * digits.length)];
-  const b = digits[Math.floor(Math.random() * digits.length)];
-  const id = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const a = digits[randomInt(digits.length)];
+  const b = digits[randomInt(digits.length)];
+  const id = `cap-${randomBytes(12).toString('hex')}`;
   const answer = a + b;
   store.set(id, { answer, expires: Date.now() + TTL_MS });
   return { id, question: `${a} + ${b} = ?` };

@@ -2,6 +2,7 @@ import os from 'os';
 import fs from 'fs';
 import { Router } from 'express';
 import type { AsyncDatabase } from '../db/database.js';
+import { createRequireAdmin } from '../middleware/requireAdmin.js';
 import { serverLogger } from '../observability/ServerLogger.js';
 
 function getDiskUsage(): Array<{ mount: string; total: number; free: number; usedPercent: number }> {
@@ -20,6 +21,7 @@ function getDiskUsage(): Array<{ mount: string; total: number; free: number; use
 
 export function createSystemHealthRouter(db: AsyncDatabase): Router {
   const router = Router();
+  router.use(createRequireAdmin(db));
 
   // GET /api/admin/health — 完整系统健康状态
   router.get('/', async (_req, res) => {

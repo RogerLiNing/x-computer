@@ -149,6 +149,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
   const containerNetworkMode = (config.container?.networkMode ??
     process.env.CONTAINER_NETWORK_MODE ??
     'none') as 'none' | 'bridge' | 'host';
+  if (process.env.NODE_ENV === 'production' && containerNetworkMode === 'host') {
+    throw new Error('生产环境禁止 container.networkMode=host');
+  }
 
   const browserNetworkMode = config.container?.browserNetworkMode ?? (containerNetworkMode==='bridge'?'bridge':'none');
   if(config.container?.browserEnabled && !['none','bridge'].includes(browserNetworkMode))throw new Error('浏览器网络只允许 none 或 bridge');
@@ -182,6 +185,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
       throw new Error(`容器隔离不可用，拒绝降级到宿主执行：${msg}`);
     }
   } else {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('生产环境必须启用容器隔离（container.enabled=true / USE_CONTAINER_ISOLATION=true），拒绝以宿主模式启动');
+    }
     serverLogger.warn('app', '⚠️  容器隔离未启用（开发模式），生产环境请在 .x-config.json 中设置 container.enabled=true');
   }
 
@@ -411,9 +417,50 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
 
   const app = express();
   app.locals.sessions = new SessionAuth(db);
-  app.use(cors());
-  // Webhook 验签需要原始 body，在 express.json 之前捕获
-  app.use('/webhook', express.text({ type: '*/*', limit: '5mb', verify: (req: any, _res, buf) => { req.rawBody = buf.toString(); } }));
+  const corsOrigins = [
+    process.env.FRONTEND_URL,
+    typeof (config as { frontendUrl?: string }).frontendUrl === 'string' ? (config as { frontendUrl?: string }).frontendUrl : undefined,
+    process.env.NODE_ENV === 'production' ? undefined : 'http://localhost:3000',
+    process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:3000',
+  ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => v.replace(/\/$/, ''));
+  const allowedOriginSet = new Set(corsOrigins);
+  app.use(cors({
+    origin(origin, callback) {
+      // 非浏览器 / same-origin 请求无 Origin
+      if (!origin) { callback(null, true); return; }
+      if (allowedOriginSet.size === 0) {
+        // 未配置白名单时：开发放行，生产拒绝带 Origin 的跨域
+        callback(null, process.env.NODE_ENV !== 'production');
+        return;
+      }
+      callback(null, allowedOriginSet.has(origin.replace(/\/$/, '')));
+    },
+    credentials: true,
+  }));
+  // Stripe webhook：公开路径 + raw body，必须在通用 /webhook text 与 express.json / userContext 之前
+  if (stripeService) {
+    app.post('/webhook/stripe', express.raw({ type: 'application/json', limit: '1mb' }), async (req, res) => {
+      const signature = req.headers['stripe-signature'];
+      if (typeof signature !== 'string' || !signature) {
+        res.status(400).json({ error: 'Missing stripe-signature header' });
+        return;
+      }
+      try {
+        const payload = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body ?? ''), 'utf8');
+        await stripeService.handleWebhook(payload, signature);
+        res.json({ received: true });
+      } catch (err) {
+        serverLogger.error('stripe/webhook', 'Webhook 处理失败', err instanceof Error ? err.message : String(err));
+        res.status(400).json({ error: 'Webhook processing failed' });
+      }
+    });
+  }
+  // Webhook 验签需要原始 body，在 express.json 之前捕获（不含 /webhook/stripe）
+  app.use('/webhook', (req, res, next) => {
+    if (req.path === '/stripe' || req.path.startsWith('/stripe/')) { next(); return; }
+    return express.text({ type: '*/*', limit: '5mb', verify: (r: any, _res, buf) => { r.rawBody = buf.toString(); } })(req, res, next);
+  });
   app.use(express.json({ limit: '5mb' }));
 
   // ── OAuth 回调（无需用户上下文，在 userContextMiddleware 之前挂载） ──
@@ -460,13 +507,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
   }
   if (plugins.isEnabled('admin')) {
     app.use('/api/admin', createAdminRouter(db, subscriptionService));
-    app.use('/api/admin/feature-flags', createFeatureFlagsRouter());
+    app.use('/api/admin/feature-flags', createFeatureFlagsRouter(db));
     app.use('/api/admin/usage', createUsageAnalyticsRouter(db));
     app.use('/api/admin/webhooks', createWebhooksRouter(db));
     app.use('/api/admin/system-prompts', createSystemPromptsRouter(db));
     app.use('/api/admin/content', createContentManagementRoutes(db));
+    app.use('/api/admin/health', createSystemHealthRouter(db));
   }
-  app.use('/api/admin/health', createSystemHealthRouter(db));
   app.use('/api/hooks', createHooksRouter(db as any));
   app.use('/api/audit-log', createAuditLogRouter(db as any));
   app.use('/api/llm', createLLMRouter(db, subscriptionService));

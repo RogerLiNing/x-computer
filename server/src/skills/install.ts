@@ -9,6 +9,37 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { getSkillsRoot } from './discovery.js';
+import { assertPublicHttpUrl, safeFetch } from '../security/ssrf.js';
+
+const SAFE_NAME = /^[a-zA-Z0-9._-]+$/;
+
+function assertSafeSkillName(name: string, label = 'skill.name'): void {
+  if (!name || !SAFE_NAME.test(name)) {
+    throw new Error(`${label} 仅允许字母、数字、点、下划线与短横线`);
+  }
+}
+
+function assertPathInsideRoot(root: string, candidate: string): string {
+  const resolvedRoot = fs.realpathSync(root);
+  const resolved = fs.existsSync(candidate) ? fs.realpathSync(candidate) : path.resolve(candidate);
+  const rel = path.relative(resolvedRoot, resolved);
+  if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+    throw new Error('写入路径越出 skills 根目录');
+  }
+  return resolved;
+}
+
+
+/** SkillHub slug / 搜索词：仅允许安全字符，禁止 `..` 路径穿越。 */
+const SAFE_SKILLHUB_TOKEN = /^[a-zA-Z0-9._/@-]+$/;
+
+export function isSafeSkillHubSlug(slug: string): boolean {
+  const s = String(slug || '').trim();
+  if (!s || s.length > 200) return false;
+  if (!SAFE_SKILLHUB_TOKEN.test(s)) return false;
+  if (s.includes('..')) return false;
+  return true;
+}
 
 function runShell(cmd: string, cwd?: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
@@ -22,6 +53,38 @@ function runShell(cmd: string, cwd?: string): Promise<{ code: number | null; std
     child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
     child.on('close', (code) => resolve({ code, stdout, stderr }));
     child.on('error', () => resolve({ code: null, stdout, stderr }));
+  });
+}
+
+function runArgv(
+  argv: string[],
+  options?: { cwd?: string; timeoutMs?: number },
+): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; signal: string | null }> {
+  const timeoutMs = options?.timeoutMs;
+  return new Promise((resolve) => {
+    const child = spawn(argv[0]!, argv.slice(1), {
+      cwd: options?.cwd ?? process.cwd(),
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    if (timeoutMs && timeoutMs > 0) {
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGTERM');
+      }, timeoutMs);
+    }
+    child.stdout?.on('data', (d: Buffer) => { stdout += d.toString(); });
+    child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
+    const finish = (code: number | null, signal: string | null) => {
+      if (timeoutId) clearTimeout(timeoutId);
+      resolve({ code, stdout, stderr, timedOut, signal });
+    };
+    child.on('close', (code, signal) => finish(code, signal));
+    child.on('error', () => finish(null, null));
   });
 }
 
@@ -101,10 +164,24 @@ export type SkillHubSearchResult =
 /**
  * 搜索 SkillHub 技能注册表：调用 npx skillhub search。
  */
+/** 供测试与调用方复用的 SkillHub search argv（无 shell）。 */
+export function buildSkillHubSearchArgv(query: string, limitNum: number): string[] {
+  return ['npx', '--yes', 'skillhub', 'search', query, '--limit', String(limitNum)];
+}
+
+/** 供测试与调用方复用的 SkillHub install argv（无 shell）。 */
+export function buildSkillHubInstallArgv(fullSlug: string): string[] {
+  return ['npx', '--yes', 'skillhub', 'install', fullSlug];
+}
+
 export async function searchSkillHub(query: string, limit = 10): Promise<SkillHubSearchResult> {
   const q = String(query || '').trim();
   if (!q) {
     return { ok: false, error: '搜索关键词不能为空' };
+  }
+  // 搜索词允许自然语言；注入防护依赖 argv + shell:false，此处仅拒绝控制字符与过长输入。
+  if (q.length > 200 || /[\u0000-\u001f\u007f]/.test(q)) {
+    return { ok: false, error: '搜索关键词非法' };
   }
   const npxOk = await ensureNpxAvailable();
   if (!npxOk.ok) {
@@ -112,140 +189,113 @@ export async function searchSkillHub(query: string, limit = 10): Promise<SkillHu
     return { ok: false, error: err };
   }
   const limitNum = Math.min(Math.max(1, Math.floor(Number(limit) || 10)), 50);
-  const cmd = `npx --yes skillhub search "${q.replace(/"/g, '\\"')}" --limit ${limitNum}`;
+  const TIMEOUT_MS = 60000;
 
-  // 添加超时逻辑
-  const TIMEOUT_MS = 60000; // 60秒超时
+  const { code, stdout, stderr, timedOut, signal } = await runArgv(
+    buildSkillHubSearchArgv(q, limitNum),
+    { timeoutMs: TIMEOUT_MS },
+  );
 
-  return new Promise((resolve) => {
-    const child = spawn('sh', ['-c', cmd], {
-      cwd: process.cwd(),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
+  if (timedOut) {
+    return { ok: false, error: 'skillhub search 超时（60秒），请稍后重试' };
+  }
+  if (code !== 0) {
+    const err = stderr.trim() || stdout.trim() || `exit ${code ?? signal}`;
+    return { ok: false, error: `skillhub search 失败: ${err.slice(0, 300)}` };
+  }
 
-    const timeoutId = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGTERM');
-      resolve({ ok: false, error: 'skillhub search 超时（60秒），请稍后重试' });
-    }, TIMEOUT_MS);
+  const clean = stdout.replace(/\x1b\[[0-9;]*m/g, '');
+  const lines = clean.split('\n');
+  const skills: SkillHubSearchHit[] = [];
+  const seen = new Set<string>();
 
-    child.stdout?.on('data', (d: Buffer) => { stdout += d.toString(); });
-    child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
-    child.on('close', (code: number | null, signal: string | null) => {
-      clearTimeout(timeoutId);
-      if (timedOut) return;
+  let slug = '';
+  let shortDesc = '';
+  let version: string | undefined;
+  let descLines: string[] = [];
+  let pendingListSlug = '';
 
-      if (code !== 0) {
-        const err = stderr.trim() || stdout.trim() || `exit ${code ?? signal}`;
-        resolve({ ok: false, error: `skillhub search 失败: ${err.slice(0, 300)}` });
-        return;
-      }
-      // 移除 ANSI 转义码
-      const clean = stdout.replace(/\x1b\[[0-9;]*m/g, '');
-      const lines = clean.split('\n');
-      const skills: SkillHubSearchHit[] = [];
-      const seen = new Set<string>();
+  const flush = () => {
+    if (slug && !seen.has(slug)) {
+      seen.add(slug);
+      const description = shortDesc
+        ? descLines.length > 0
+          ? `${shortDesc}. ${descLines.join(' ')}`
+          : shortDesc
+        : descLines.join(' ').trim() || slug;
+      skills.push({ slug, version, description: description.slice(0, 500) });
+    }
+    slug = '';
+    shortDesc = '';
+    version = undefined;
+    descLines = [];
+  };
 
-      let slug = '';
-      let shortDesc = '';
-      let version: string | undefined;
-      let descLines: string[] = [];
-      let pendingListSlug = '';
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
 
-      const flush = () => {
-        if (slug && !seen.has(slug)) {
-          seen.add(slug);
-          const description = shortDesc
-            ? descLines.length > 0
-              ? `${shortDesc}. ${descLines.join(' ')}`
-              : shortDesc
-            : descLines.join(' ').trim() || slug;
-          skills.push({ slug, version, description: description.slice(0, 500) });
-        }
-        slug = '';
-        shortDesc = '';
-        version = undefined;
-        descLines = [];
-      };
-
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const trimmed = line.trim();
-
-        if (/^You can use|^Searching|^Found \d+ skills|^Page \d+ of|^Sort options|^-+$/i.test(trimmed)) continue;
-        if (!trimmed) {
-          if (slug) flush();
-          pendingListSlug = '';
-          continue;
-        }
-
-        // Format B: 列表格式 [1]   owner/repo/skill-name   🛡️ Pass 或 ●●●●●
-        const listMatch = trimmed.match(/^\[\d+\]\s+([a-zA-Z0-9_./-]+)\s+(🛡️|●)/);
-        if (listMatch) {
-          if (slug) flush();
-          pendingListSlug = listMatch[1];
-          slug = '';
-          shortDesc = '';
-          descLines = [];
-          continue;
-        }
-
-        // Format B 续行: ⬇  0  ⭐  1.0k  描述...
-        if (pendingListSlug && (line.includes('⬇') || line.includes('⭐'))) {
-          const descMatch = line.match(/⭐\s*[\d.k]+\s+(.+)$/);
-          const description = descMatch ? descMatch[1].trim() : line.replace(/^[⬇⭐\d.k\s-]+/, '').trim();
-          if (description && !seen.has(pendingListSlug)) {
-            seen.add(pendingListSlug);
-            skills.push({ slug: pendingListSlug, description: description.slice(0, 500) });
-          }
-          pendingListSlug = '';
-          continue;
-        }
-
-        pendingListSlug = '';
-
-        // Format A: slug  description（双空格）或  - version/description
-        if (line.startsWith('  - ')) {
-          const content = line.slice(4).trim();
-          const verMatch = content.match(/^version:\s*([\d.]+)/i);
-          if (verMatch) {
-            version = verMatch[1];
-          } else {
-            descLines.push(content);
-          }
-          continue;
-        }
-
-        if (slug && trimmed) flush();
-
-        const sep = trimmed.match(/\s{2,}/);
-        if (sep) {
-          const idx = trimmed.indexOf(sep[0]);
-          slug = trimmed.slice(0, idx).trim();
-          shortDesc = trimmed.slice(idx + sep[0].length).trim();
-        } else if (/^[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_.-]+)*$/.test(trimmed)) {
-          slug = trimmed;
-        } else {
-          const first = trimmed.split(/\s+/)[0] ?? trimmed;
-          if (/^[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_.-]+)*$/.test(first)) {
-            slug = first;
-            shortDesc = trimmed.slice(first.length).trim();
-          }
-        }
-      }
+    if (/^You can use|^Searching|^Found \d+ skills|^Page \d+ of|^Sort options|^-+$/i.test(trimmed)) continue;
+    if (!trimmed) {
       if (slug) flush();
+      pendingListSlug = '';
+      continue;
+    }
 
-      resolve({ ok: true, skills });
-    });
-    child.on('error', (err: Error) => {
-      clearTimeout(timeoutId);
-      if (timedOut) return;
-      resolve({ ok: false, error: `执行 skillhub search 失败: ${err.message}` });
-    });
-  });
+    const listMatch = trimmed.match(/^\[\d+\]\s+([a-zA-Z0-9_./-]+)\s+(🛡️|●)/);
+    if (listMatch) {
+      if (slug) flush();
+      pendingListSlug = listMatch[1];
+      slug = '';
+      shortDesc = '';
+      descLines = [];
+      continue;
+    }
+
+    if (pendingListSlug && (line.includes('⬇') || line.includes('⭐'))) {
+      const descMatch = line.match(/⭐\s*[\d.k]+\s+(.+)$/);
+      const description = descMatch ? descMatch[1].trim() : line.replace(/^[⬇⭐\d.k\s-]+/, '').trim();
+      if (description && !seen.has(pendingListSlug)) {
+        seen.add(pendingListSlug);
+        skills.push({ slug: pendingListSlug, description: description.slice(0, 500) });
+      }
+      pendingListSlug = '';
+      continue;
+    }
+
+    pendingListSlug = '';
+
+    if (line.startsWith('  - ')) {
+      const content = line.slice(4).trim();
+      const verMatch = content.match(/^version:\s*([\d.]+)/i);
+      if (verMatch) {
+        version = verMatch[1];
+      } else {
+        descLines.push(content);
+      }
+      continue;
+    }
+
+    if (slug && trimmed) flush();
+
+    const sep = trimmed.match(/\s{2,}/);
+    if (sep) {
+      const idx = trimmed.indexOf(sep[0]);
+      slug = trimmed.slice(0, idx).trim();
+      shortDesc = trimmed.slice(idx + sep[0].length).trim();
+    } else if (/^[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_.-]+)*$/.test(trimmed)) {
+      slug = trimmed;
+    } else {
+      const first = trimmed.split(/\s+/)[0] ?? trimmed;
+      if (/^[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_.-]+)*$/.test(first)) {
+        slug = first;
+        shortDesc = trimmed.slice(first.length).trim();
+      }
+    }
+  }
+  if (slug) flush();
+
+  return { ok: true, skills };
 }
 
 /**
@@ -256,17 +306,10 @@ export async function runNpmInstallInSkillDir(skillDir: string): Promise<{ ok: b
   if (!fs.existsSync(pkgPath)) return { ok: true };
   const npmOk = await ensureNpmAvailable();
   if (!npmOk.ok) return { ok: false, error: npmOk.error };
-  return new Promise((resolve) => {
-    const child = spawn('sh', ['-c', 'npm install'],
-      { cwd: skillDir, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stderr = '';
-    child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
-    child.on('close', (code: number | null) => {
-      if (code === 0) resolve({ ok: true });
-      else resolve({ ok: false, error: stderr.trim().slice(0, 500) || `npm install exit ${code}` });
-    });
-    child.on('error', (err: Error) => resolve({ ok: false, error: err.message }));
-  });
+  const result = await runArgv(['npm', 'install'], { cwd: skillDir, timeoutMs: 120_000 });
+  if (result.timedOut) return { ok: false, error: 'npm install 超时' };
+  if (result.code === 0) return { ok: true };
+  return { ok: false, error: (result.stderr.trim() || result.stdout.trim() || `npm install exit ${result.code}`).slice(0, 500) };
 }
 
 /**
@@ -277,54 +320,66 @@ export async function runNpmInstallInSkillDir(skillDir: string): Promise<{ ok: b
  */
 export async function installFromSkillHub(slug: string, targetRoot?: string): Promise<SkillInstallResult> {
   const skillsRoot = targetRoot ?? getSkillsRoot();
-  const parts = slug.split('/');
-  const skillName = parts[parts.length - 1] || slug;
+  const trimmedSlug = String(slug || '').trim();
+  if (!isSafeSkillHubSlug(trimmedSlug)) {
+    return {
+      ok: false,
+      message: 'skill slug 非法：仅允许字母、数字及 . _ / @ -，且不能包含 ..',
+      skillName: trimmedSlug || slug,
+      dirName: trimmedSlug || slug,
+    };
+  }
+  const parts = trimmedSlug.split('/');
+  const skillName = parts[parts.length - 1] || trimmedSlug;
 
-  // 确保目标目录存在
   try {
     fs.mkdirSync(skillsRoot, { recursive: true });
   } catch (e) {
     return {
       ok: false,
       message: `创建目录失败: ${e instanceof Error ? e.message : String(e)}`,
-      skillName: slug,
-      dirName: slug,
+      skillName: trimmedSlug,
+      dirName: trimmedSlug,
     };
   }
 
-  // 如果是短格式（没有斜杠），先搜索获取完整 slug
-  let fullSlug = slug;
-  if (!slug.includes('/')) {
-    const searchResult = await searchSkillHub(slug, 3);
+  let fullSlug = trimmedSlug;
+  if (!trimmedSlug.includes('/')) {
+    const searchResult = await searchSkillHub(trimmedSlug, 3);
     if (searchResult.ok && searchResult.skills.length > 0) {
-      // 找到匹配的 skill，使用第一个结果
-      const match = searchResult.skills.find(s => s.slug.toLowerCase().includes(slug.toLowerCase())) || searchResult.skills[0];
+      const match = searchResult.skills.find(s => s.slug.toLowerCase().includes(trimmedSlug.toLowerCase())) || searchResult.skills[0];
       fullSlug = match.slug;
     } else {
       return {
         ok: false,
-        message: `未在 SkillHub 中找到 skill: ${slug}。请使用完整格式如 openclaw/skills/serpapi`,
-        skillName: slug,
-        dirName: slug,
+        message: `未在 SkillHub 中找到 skill: ${trimmedSlug}。请使用完整格式如 openclaw/skills/serpapi`,
+        skillName: trimmedSlug,
+        dirName: trimmedSlug,
       };
     }
   }
 
-  // 兜底：若本机已存在同名 Skill（~/.claude/skills），优先直接复制，避免再次依赖 GitHub 网络
+  if (!isSafeSkillHubSlug(fullSlug)) {
+    return {
+      ok: false,
+      message: 'skillhub 返回的 slug 非法，已拒绝安装',
+      skillName: trimmedSlug,
+      dirName: trimmedSlug,
+    };
+  }
+
   const cached = findInstalledSkillInDefaultDir(fullSlug, skillName);
   if (cached) {
     const copied = copySkillDirToTarget(cached.dir, skillsRoot, cached.actualSkillName, fullSlug);
     if (copied.ok) return copied;
   }
 
-  // 使用 npx skillhub install 安装到临时目录，然后复制到目标目录
-  const TIMEOUT_MS = 120000; // 2分钟超时
+  const TIMEOUT_MS = 120000;
   const cleanCliOutput = (s: string) => (s || '').replace(/\x1b\[[0-9;]*m/g, '').trim();
   const mapSkillhubInstallError = (rawErr: string) => {
     const e = cleanCliOutput(rawErr);
     if (!e) return 'skillhub install 失败（无错误输出）';
 
-    // SkillHub CLI 偶发会给出 docs.github.com 的 “Not Found” 链接，这通常意味着它没能访问 GitHub API（网络/代理/鉴权）。
     const isGithubConnect =
       /failed to connect to github/i.test(e) ||
       /not found\s*-\s*https:\/\/docs\.github\.com\/rest\/repos\/repos#get-a-repository/i.test(e);
@@ -343,60 +398,32 @@ export async function installFromSkillHub(slug: string, targetRoot?: string): Pr
     return `skillhub install 失败: ${e.slice(0, 800)}`;
   };
 
-  return new Promise((resolve) => {
-    // 先安装到临时目录
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-install-'));
-    const cmd = `npx --yes skillhub install "${fullSlug}"`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-install-'));
+  const { code, stdout, stderr, timedOut, signal } = await runArgv(
+    buildSkillHubInstallArgv(fullSlug),
+    { cwd: tempDir, timeoutMs: TIMEOUT_MS },
+  );
 
-    const child = spawn('sh', ['-c', cmd], {
-      cwd: tempDir,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+  if (timedOut) {
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    return { ok: false, message: 'skillhub install 超时（2分钟），请稍后重试', skillName: trimmedSlug, dirName: trimmedSlug };
+  }
 
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
+  if (code !== 0) {
+    const err = cleanCliOutput(stderr) || cleanCliOutput(stdout) || `exit ${code ?? signal}`;
+    if (err.toLowerCase().includes('already installed') || err.toLowerCase().includes('already exists')) {
+      return moveInstalledSkill(tempDir, skillsRoot, skillName, fullSlug);
+    }
+    const fallback = findInstalledSkillInDefaultDir(fullSlug, skillName);
+    if (fallback) {
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      return copySkillDirToTarget(fallback.dir, skillsRoot, fallback.actualSkillName, fullSlug);
+    }
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    return { ok: false, message: mapSkillhubInstallError(err), skillName: trimmedSlug, dirName: trimmedSlug };
+  }
 
-    const timeoutId = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGTERM');
-      resolve({ ok: false, message: 'skillhub install 超时（2分钟），请稍后重试', skillName: slug, dirName: slug });
-    }, TIMEOUT_MS);
-
-    child.stdout?.on('data', (d: Buffer) => { stdout += d.toString(); });
-    child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
-
-    child.on('close', (code: number | null, signal: string | null) => {
-      clearTimeout(timeoutId);
-      if (timedOut) return;
-
-      if (code !== 0) {
-        const err = cleanCliOutput(stderr) || cleanCliOutput(stdout) || `exit ${code ?? signal}`;
-        // 如果是 "already installed" 错误，也算成功
-        if (err.toLowerCase().includes('already installed') || err.toLowerCase().includes('already exists')) {
-          // 已经安装过了，尝试查找并复制
-          resolve(moveInstalledSkill(tempDir, skillsRoot, skillName, fullSlug));
-          return;
-        }
-        // 安装失败时再尝试一次本地缓存兜底（CLI 失败但本地已存在时仍可成功）
-        const fallback = findInstalledSkillInDefaultDir(fullSlug, skillName);
-        if (fallback) {
-          resolve(copySkillDirToTarget(fallback.dir, skillsRoot, fallback.actualSkillName, fullSlug));
-          return;
-        }
-        resolve({ ok: false, message: mapSkillhubInstallError(err), skillName: slug, dirName: slug });
-        return;
-      }
-
-      // 安装成功，移动到目标目录
-      resolve(moveInstalledSkill(tempDir, skillsRoot, skillName, fullSlug));
-    });
-
-    child.on('error', (err: Error) => {
-      clearTimeout(timeoutId);
-      resolve({ ok: false, message: `skillhub install 执行失败: ${err.message}`, skillName: slug, dirName: slug });
-    });
-  });
+  return moveInstalledSkill(tempDir, skillsRoot, skillName, fullSlug);
 }
 
 function findInstalledSkillInDefaultDir(slug: string, skillName: string): { dir: string; actualSkillName: string } | null {
@@ -546,11 +573,20 @@ export async function installFromUrl(
   targetRoot?: string
 ): Promise<SkillInstallResult> {
   const skillsRoot = targetRoot ?? getSkillsRoot();
+  fs.mkdirSync(skillsRoot, { recursive: true });
+  const resolvedSkillsRoot = fs.realpathSync(skillsRoot);
   const url = baseUrl.endsWith('/') ? baseUrl : baseUrl + '/';
-  const indexUrl = new URL('index.json', url).href;
+  let indexUrl: string;
+  try {
+    indexUrl = new URL('index.json', url).href;
+    await assertPublicHttpUrl(indexUrl);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, message: `URL 未通过安全校验: ${msg}` };
+  }
   let data: { skills?: IndexSkill[] };
   try {
-    const res = await fetch(indexUrl, { signal: AbortSignal.timeout(15000) });
+    const res = await safeFetch(indexUrl, { signal: AbortSignal.timeout(15000) });
     if (!res.ok) {
       return { ok: false, message: `拉取 index.json 失败: ${res.status} ${res.statusText}` };
     }
@@ -568,20 +604,28 @@ export async function installFromUrl(
   if (!skill?.name || !Array.isArray(skill.files) || skill.files.length === 0) {
     return { ok: false, message: `无效的 skill 条目: ${JSON.stringify(skill ?? '')}` };
   }
-  const targetDir = path.join(skillsRoot, skill.name);
+  try {
+    assertSafeSkillName(skill.name);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, message: msg, skillName: skill.name, dirName: skill.name };
+  }
+  const targetDir = path.join(resolvedSkillsRoot, skill.name);
   try {
     fs.mkdirSync(targetDir, { recursive: true });
+    assertPathInsideRoot(resolvedSkillsRoot, targetDir);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return { ok: false, message: `创建目录失败: ${msg}`, skillName: skill.name, dirName: skill.name };
   }
   const host = url.replace(/\/$/, '');
   for (const file of skill.files) {
-    if (!file || file.includes('..')) continue;
-    const fileUrl = `${host}/${encodeURIComponent(skill.name)}/${encodeURIComponent(file)}`;
+    if (!file || file.includes('..') || file.split('/').some((part) => part === '..' || !SAFE_NAME.test(part))) continue;
+    const fileUrl = `${host}/${encodeURIComponent(skill.name)}/${file.split('/').map(encodeURIComponent).join('/')}`;
     const destPath = path.join(targetDir, file);
     try {
-      const res = await fetch(fileUrl, { signal: AbortSignal.timeout(15000) });
+      await assertPublicHttpUrl(fileUrl);
+      const res = await safeFetch(fileUrl, { signal: AbortSignal.timeout(15000) });
       if (!res.ok) {
         return {
           ok: false,
@@ -592,8 +636,10 @@ export async function installFromUrl(
       }
       const dir = path.dirname(destPath);
       fs.mkdirSync(dir, { recursive: true });
+      assertPathInsideRoot(resolvedSkillsRoot, destPath);
       const buf = Buffer.from(await res.arrayBuffer());
       fs.writeFileSync(destPath, buf);
+      assertPathInsideRoot(resolvedSkillsRoot, destPath);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return {

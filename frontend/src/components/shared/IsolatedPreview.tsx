@@ -10,7 +10,7 @@ export function PreviewFrame({url,title,autoHeight=false,onChannel}:{url:string;
     const listener=(event:MessageEvent)=>{if(autoHeight&&event.source===ref.current?.contentWindow&&event.data?.type==='x_render_height'&&Number.isFinite(event.data.height))setHeight(Math.min(720,Math.max(120,event.data.height)));};
     addEventListener('message',listener);return()=>removeEventListener('message',listener);
   },[autoHeight]);
-  useEffect(()=>onChannel?.(message=>ref.current?.contentWindow?.postMessage({type:'x_app_channel',data:message},'*')),[onChannel]);
+  useEffect(()=>onChannel?.(message=>ref.current?.contentWindow?.postMessage({type:'x_app_channel',data:message},location.origin)),[onChannel]);
   return <iframe ref={ref} title={title} sandbox="allow-scripts" allow="autoplay; fullscreen" referrerPolicy="no-referrer" srcDoc={previewCapsule(url,location.origin)} className="w-full border-0 bg-white" style={{height:autoHeight?height:'100%'}}/>;
 }
 

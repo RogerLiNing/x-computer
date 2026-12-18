@@ -8,6 +8,7 @@
  */
 import mysql from 'mysql2/promise';
 import { v4 as uuid } from 'uuid';
+import { createHash, randomBytes } from 'node:crypto';
 
 // 本地类型与常量（与 database.ts 对齐，完整接入时统一）
 interface UserRow { id: string; display_name: string | null; created_at: string; updated_at: string; }
@@ -273,6 +274,7 @@ export class MysqlDatabase {
 
     await this._run(`CREATE TABLE IF NOT EXISTS servers (
       id VARCHAR(64) PRIMARY KEY,
+      user_id VARCHAR(128) NOT NULL,
       name VARCHAR(255) NOT NULL,
       host VARCHAR(255) NOT NULL,
       port INT NOT NULL DEFAULT 22,
@@ -286,8 +288,10 @@ export class MysqlDatabase {
       created_at BIGINT NOT NULL,
       updated_at BIGINT NOT NULL
     )`, [], true);
+    await this.ensureColumn('servers', 'user_id', "ALTER TABLE servers ADD COLUMN user_id VARCHAR(128) NOT NULL DEFAULT ''", true);
     await this.ensureIndex('servers', 'idx_servers_created_at', 'CREATE INDEX idx_servers_created_at ON servers(created_at)', true);
     await this.ensureIndex('servers', 'idx_servers_host', 'CREATE INDEX idx_servers_host ON servers(host)', true);
+    await this.ensureIndex('servers', 'idx_servers_user', 'CREATE INDEX idx_servers_user ON servers(user_id)', true);
 
     await this._run(`CREATE TABLE IF NOT EXISTS whatsapp_messages (
       id VARCHAR(64) PRIMARY KEY,
@@ -1328,20 +1332,40 @@ export class MysqlDatabase {
     ).then((rows) => rows.map((r) => r.key));
   }
 
+  /** 明文仅返回一次；库内存 sha256。无自动过期，可用 revokeAppPublicReadToken 撤销。 */
   async createAppPublicReadToken(userId: string, appId: string): Promise<string> {
-    const token = uuid().replace(/-/g, '');
+    const token = randomBytes(24).toString('hex');
+    const tokenHash = createHash('sha256').update(token).digest('hex');
     await this._run(
       'INSERT INTO app_public_read_tokens (token, user_id, app_id, created_at) VALUES (?, ?, ?, NOW())',
-      [token, userId, appId],
+      [tokenHash, userId, appId],
     );
     return token;
   }
 
-  resolveAppPublicReadToken(token: string, appId: string): Promise<string | null> {
-    return this.queryOne<{ user_id: string }>(
+  async resolveAppPublicReadToken(token: string, appId: string): Promise<string | null> {
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const row = await this.queryOne<{ user_id: string }>(
+      'SELECT user_id FROM app_public_read_tokens WHERE token = ? AND BINARY app_id = BINARY ?',
+      [tokenHash, appId],
+    );
+    if (row) return row.user_id;
+    const legacy = await this.queryOne<{ user_id: string }>(
       'SELECT user_id FROM app_public_read_tokens WHERE token = ? AND BINARY app_id = BINARY ?',
       [token, appId],
-    ).then((r) => r?.user_id ?? null);
+    );
+    return legacy?.user_id ?? null;
+  }
+
+  async revokeAppPublicReadToken(userId: string, appId: string, token?: string): Promise<number> {
+    if (token) {
+      const tokenHash = createHash('sha256').update(token).digest('hex');
+      await this._run('DELETE FROM app_public_read_tokens WHERE user_id = ? AND app_id = ? AND token = ?', [userId, appId, tokenHash]);
+      await this._run('DELETE FROM app_public_read_tokens WHERE user_id = ? AND app_id = ? AND token = ?', [userId, appId, token]);
+      return 1;
+    }
+    await this._run('DELETE FROM app_public_read_tokens WHERE user_id = ? AND app_id = ?', [userId, appId]);
+    return 1;
   }
 
   appBackendQueuePush(userId: string, appId: string, queueName: string, payload: string): Promise<void> {

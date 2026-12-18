@@ -51,9 +51,12 @@ Security issues we're interested in:
 When deploying X-Computer:
 
 1. **Never commit secrets** — Use environment variables or `{env:VAR_NAME}` placeholders
-2. **Enable container isolation** — Set `container.enabled: true` in production
-3. **Use HTTPS** — Always deploy behind HTTPS in production
-4. **Keep updated** — Regularly update to the latest version
-5. **Review audit logs** — Monitor the audit trail for suspicious activity
+2. **Enable container isolation** — Production **refuses to start** unless `container.enabled: true` (or `USE_CONTAINER_ISOLATION=true`); do not use `networkMode: host`
+3. **Set `SHARE_SECRET` and credential keys** — Strong random `SHARE_SECRET`; set `SERVER_CREDENTIALS_KEY` for SSH credential encryption
+4. **Configure `FRONTEND_URL`** — CORS allowlist; do not rely on open CORS
+5. **Disable anonymous access** — Keep `auth.allowAnonymous` false in production
+6. **Use HTTPS** — Always deploy behind HTTPS in production
+7. **Keep updated** — Regularly update to the latest version
+8. **Review audit logs** — Monitor the audit trail for suspicious activity
 
-See [Security Hardening Guide](docs/SECURITY_HARDENING_COMPLETE.md) for detailed security recommendations.
+See [Security Status](docs/SECURITY_STATUS.md) for the current hardening checklist. Older “production ready” claims in archived docs may be outdated — trust this file and the code.
