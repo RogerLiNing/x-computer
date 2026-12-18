@@ -226,5 +226,47 @@ describe('ToolExecutor file.list / grep / shell.run（对齐 OpenClaw/OpenCode�
       const call = await executor.execute(step, 'container');
       expect(call.error).toMatch(/scriptPath|必填/);
     });
+
+    it('拒绝路径穿越出沙箱', async () => {
+      const step = {
+        id: 's11',
+        taskId: 't1',
+        action: '路径穿越',
+        toolName: 'python.run',
+        toolInput: { scriptPath: '../outside.py' },
+        status: 'pending' as const,
+        riskLevel: 'high' as const,
+      };
+      const call = await executor.execute(step, 'container');
+      expect(call.error).toMatch(/沙箱|Path traversal|access denied/i);
+    });
+
+    it('拒绝指向沙箱外的符号链接', async () => {
+      const fsPromises = await import('fs/promises');
+      const outside = path.join(os.tmpdir(), `py-outside-${Date.now()}.py`);
+      await fsPromises.writeFile(outside, 'print("escaped")\n');
+      const linkRel = 'scripts/escape-link.py';
+      const linkAbs = path.join(workspaceRoot, linkRel);
+      try {
+        await fsPromises.symlink(outside, linkAbs);
+      } catch {
+        // 部分环境不支持 symlink，跳过
+        return;
+      }
+      const step = {
+        id: 's12',
+        taskId: 't1',
+        action: 'symlink 逃逸',
+        toolName: 'python.run',
+        toolInput: { scriptPath: linkRel },
+        status: 'pending' as const,
+        riskLevel: 'high' as const,
+      };
+      const call = await executor.execute(step, 'container');
+      expect(call.error).toMatch(/沙箱|Symlink|access denied/i);
+      try { await fsPromises.unlink(linkAbs); } catch { /* ignore */ }
+      try { await fsPromises.unlink(outside); } catch { /* ignore */ }
+    });
   });
 });
+

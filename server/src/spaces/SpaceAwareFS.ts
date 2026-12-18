@@ -109,6 +109,12 @@ export class SpaceAwareFS extends SandboxFS {
     return this.personal.getRoot();
   }
 
+  override async resolveWithinRoot(userPath: string): Promise<{ path: string; root: string }> {
+    const target = await this.readable(userPath);
+    if (target === 'mount') throw new Error(`${SPACE_MOUNT_DIR}是文件夹，不能当文件执行`);
+    return target.fs.resolveWithinRoot(target.path);
+  }
+
   override init(): Promise<void> {
     return this.personal.init();
   }
