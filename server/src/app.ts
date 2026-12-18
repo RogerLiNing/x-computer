@@ -460,13 +460,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
   }
   if (plugins.isEnabled('admin')) {
     app.use('/api/admin', createAdminRouter(db, subscriptionService));
-    app.use('/api/admin/feature-flags', createFeatureFlagsRouter());
+    app.use('/api/admin/feature-flags', createFeatureFlagsRouter(db));
     app.use('/api/admin/usage', createUsageAnalyticsRouter(db));
     app.use('/api/admin/webhooks', createWebhooksRouter(db));
     app.use('/api/admin/system-prompts', createSystemPromptsRouter(db));
     app.use('/api/admin/content', createContentManagementRoutes(db));
+    app.use('/api/admin/health', createSystemHealthRouter(db));
   }
-  app.use('/api/admin/health', createSystemHealthRouter(db));
   app.use('/api/hooks', createHooksRouter(db as any));
   app.use('/api/audit-log', createAuditLogRouter(db as any));
   app.use('/api/llm', createLLMRouter(db, subscriptionService));

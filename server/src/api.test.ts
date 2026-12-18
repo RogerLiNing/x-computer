@@ -466,10 +466,44 @@ describe('API', () => {
   });
 
   describe('GET /api/audit/task/:taskId', () => {
+    function seedTask(userId: string) {
+      const id = `audit-task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const task = {
+        id,
+        domain: 'office' as const,
+        title: 'audit',
+        status: 'completed' as const,
+        steps: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        metadata: { userId },
+      };
+      (orchestrator as { tasks: Map<string, unknown> }).tasks.set(id, task);
+      return id;
+    }
+
     it('返回指定任务的审计时间线', async () => {
-      const res = await request(app).get(`/api/audit/task/${createdTaskId}`);
+      const cookie = await app.locals.sessions.createCookie(TEST_USER);
+      const taskId = seedTask(TEST_USER);
+      const res = await request(app)
+        .get(`/api/audit/task/${taskId}`)
+        .set('Cookie', cookie);
       expect(res.status).toBe(200);
       expect(Array.isArray(res.body)).toBe(true);
+    });
+
+    it('拒绝查看他人任务审计（IDOR）', async () => {
+      const ownerCookie = await app.locals.sessions.createCookie(TEST_USER);
+      const otherCookie = await app.locals.sessions.createCookie(TEST_USER + '-other');
+      const taskId = seedTask(TEST_USER);
+      const denied = await request(app)
+        .get(`/api/audit/task/${taskId}`)
+        .set('Cookie', otherCookie);
+      expect(denied.status).toBe(403);
+      const allowed = await request(app)
+        .get(`/api/audit/task/${taskId}`)
+        .set('Cookie', ownerCookie);
+      expect(allowed.status).toBe(200);
     });
   });
 

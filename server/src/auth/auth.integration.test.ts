@@ -106,19 +106,19 @@ describe('认证流程集成测试', () => {
       expect(res.body.error).toMatch(/邮箱/);
     });
 
-    it('密码不足 6 位返回 400', async () => {
+    it('密码不足 8 位返回 400', async () => {
       const { id, question } = await fetchCaptcha(app);
       const res = await request(app)
         .post('/api/auth/register')
         .set('X-User-Id', 'anon-' + Date.now())
         .send({
           email: 'short@example.com',
-          password: '12345',
+          password: '1234567',
           captchaId: id,
           captchaAnswer: getCaptchaAnswer(question),
         });
       expect(res.status).toBe(400);
-      expect(res.body.error).toMatch(/至少.*6/);
+      expect(res.body.error).toMatch(/至少.*8/);
     });
 
     it('缺少验证码返回 400', async () => {

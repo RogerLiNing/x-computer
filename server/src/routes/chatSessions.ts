@@ -28,6 +28,44 @@ function getEncoder() {
   }
   return _encoder;
 }
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function requireShareSecret(): string | null {
+  const secret = process.env.SHARE_SECRET?.trim();
+  if (!secret) {
+    console.warn('[chatSessions] SHARE_SECRET 未配置，拒绝生成/校验分享链接');
+    return null;
+  }
+  return secret;
+}
+
+/** 解析分享 token：payload 为 sessionId:expires，完整串为 sessionId:expires:sig */
+function parseShareToken(token: string): { payload: string; sessionId: string; expiresAt: number; sig: string } | null {
+  let decoded: string;
+  try {
+    decoded = Buffer.from(token, 'base64url').toString('utf8');
+  } catch {
+    return null;
+  }
+  const lastColon = decoded.lastIndexOf(':');
+  if (lastColon <= 0) return null;
+  const payload = decoded.slice(0, lastColon);
+  const sig = decoded.slice(lastColon + 1);
+  const sep = payload.indexOf(':');
+  if (sep <= 0) return null;
+  const sessionId = payload.slice(0, sep);
+  const expiresAt = parseInt(payload.slice(sep + 1), 10);
+  if (!sessionId || Number.isNaN(expiresAt)) return null;
+  return { payload, sessionId, expiresAt, sig };
+}
 function countTokens(text: string): number {
   if (!text) return 0;
   return getEncoder().encode(text).length;
@@ -876,13 +914,15 @@ ${transcript}
     }
 
     if (format === 'html') {
+      const safeTitle = escapeHtml(session.title || 'Conversation');
+      const safeHeading = escapeHtml(session.title || 'Untitled Conversation');
       const htmlLines: string[] = [
         `<!DOCTYPE html>`,
         `<html lang="en">`,
         `<head>`,
         `<meta charset="UTF-8">`,
         `<meta name="viewport" content="width=device-width, initial-scale=1.0">`,
-        `<title>${session.title || 'Conversation'}</title>`,
+        `<title>${safeTitle}</title>`,
         `<style>`,
         `  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 800px; margin: 40px auto; padding: 20px; color: #1a1a1a; background: #fff; }`,
         `  h1 { border-bottom: 2px solid #e5e5e5; padding-bottom: 10px; }`,
@@ -900,15 +940,15 @@ ${transcript}
         `</style>`,
         `</head>`,
         `<body>`,
-        `<h1>${session.title || 'Untitled Conversation'}</h1>`,
-        `<p class="time">Exported: ${new Date().toLocaleString()}</p>`,
+        `<h1>${safeHeading}</h1>`,
+        `<p class="time">Exported: ${escapeHtml(new Date().toLocaleString())}</p>`,
       ];
 
       for (const m of messages) {
         const roleClass = m.role === 'user' ? 'user' : m.role === 'assistant' ? 'assistant' : '';
-        const roleLabel = m.role === 'user' ? 'User' : m.role === 'assistant' ? 'Assistant' : m.role;
-        const time = new Date(m.created_at).toLocaleString();
-        const content = (m.content || '').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        const roleLabel = m.role === 'user' ? 'User' : m.role === 'assistant' ? 'Assistant' : escapeHtml(String(m.role));
+        const time = escapeHtml(new Date(m.created_at).toLocaleString());
+        const content = escapeHtml(m.content || '')
           .replace(/```(\w*)\n?([\s\S]*?)```/g, '<pre><code>$2</code></pre>')
           .replace(/`([^`]+)`/g, '<code>$1</code>')
           .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
@@ -922,7 +962,7 @@ ${transcript}
           try {
             const tools = JSON.parse(m.tool_calls_json);
             if (tools.length > 0) {
-              htmlLines.push(`<div class="tools">Tools: ${tools.map((t: { name: string }) => `<span class="tool">${t.name}</span>`).join(' ')}</div>`);
+              htmlLines.push(`<div class="tools">Tools: ${tools.map((t: { name: string }) => `<span class="tool">${escapeHtml(String(t.name ?? ''))}</span>`).join(' ')}</div>`);
             }
           } catch { /* ignore */ }
         }
@@ -984,13 +1024,17 @@ ${transcript}
     if (!session) { res.status(404).json({ error: 'Session not found' }); return; }
     if (session.user_id !== req.userId) { res.status(403).json({ error: 'Forbidden' }); return; }
 
-    const SHARE_SECRET = process.env.SHARE_SECRET || 'x-computer-share-secret-key';
+    const SHARE_SECRET = requireShareSecret();
+    if (!SHARE_SECRET) {
+      res.status(503).json({ error: '分享功能未配置 SHARE_SECRET，已拒绝生成链接' });
+      return;
+    }
     const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000; // 7 days
     const payload = `${session.id}:${expiresAt}`;
     const sig = createHmac('sha256', SHARE_SECRET).update(payload).digest('hex');
     const token = Buffer.from(`${payload}:${sig}`).toString('base64url');
 
-    // Store token in user_config for validation
+    // Store token in user_config for validation / 吊销
     await db.setConfig(session.user_id, `share_token:${session.id}:${token}`, JSON.stringify({ createdAt: Date.now(), expiresAt }));
 
     res.json({ token, expiresAt });
@@ -1005,19 +1049,17 @@ export function createSharedSessionRouter(db: AppDatabase): Router {
 
   router.get('/:token', async (req, res) => {
     const { token } = req.params;
-    let payload: string;
-    let sig: string;
-    try {
-      const decoded = Buffer.from(token, 'base64url').toString('utf8');
-      [payload, sig] = decoded.split(':');
-    } catch { res.status(400).json({ error: 'Invalid token' }); return; }
+    const parsed = parseShareToken(token);
+    if (!parsed) { res.status(400).json({ error: 'Invalid token' }); return; }
 
-    const [sessionId, expiresAtStr] = payload.split(':');
-    const expiresAt = parseInt(expiresAtStr);
-    if (isNaN(expiresAt) || Date.now() > expiresAt) { res.status(410).json({ error: 'Share link expired' }); return; }
+    const { payload, sessionId, expiresAt, sig } = parsed;
+    if (Date.now() > expiresAt) { res.status(410).json({ error: 'Share link expired' }); return; }
 
-    // Verify HMAC
-    const SHARE_SECRET = process.env.SHARE_SECRET || 'x-computer-share-secret-key';
+    const SHARE_SECRET = requireShareSecret();
+    if (!SHARE_SECRET) {
+      res.status(503).json({ error: '分享功能未配置' });
+      return;
+    }
     const expectedSig = createHmac('sha256', SHARE_SECRET).update(payload).digest('hex');
     try {
       const a = Buffer.from(sig, 'hex');
@@ -1027,6 +1069,18 @@ export function createSharedSessionRouter(db: AppDatabase): Router {
 
     const session = await db.getSession(sessionId);
     if (!session) { res.status(404).json({ error: 'Session not found' }); return; }
+
+    // 校验 DB 中的 share_token 记录以支持吊销
+    const stored = await db.getConfig(session.user_id, `share_token:${session.id}:${token}`);
+    if (!stored) { res.status(410).json({ error: 'Share link revoked or not found' }); return; }
+    try {
+      const meta = JSON.parse(stored) as { expiresAt?: number };
+      if (typeof meta.expiresAt === 'number' && Date.now() > meta.expiresAt) {
+        res.status(410).json({ error: 'Share link expired' });
+        return;
+      }
+    } catch { /* ignore malformed meta; HMAC + presence is enough */ }
+
     const messages = await db.getMessages(sessionId, 2000);
 
     res.json({
