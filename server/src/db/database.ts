@@ -7,6 +7,7 @@
  * 通过 createDatabase(basePath, { type }) 创建实例；type 可由 .x-config.json 的 database.type 或环境变量 DATABASE_TYPE 指定。
  */
 
+import { createHash, randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
@@ -1440,24 +1441,46 @@ export class SqliteAppDatabase {
     return rows.map((r) => r.key);
   }
 
-  /** 创建应用公开只读 Token，供外部分发站点 GET KV 使用（不暴露 X-User-Id）。同一 (userId, appId) 可有多条，均有效。 */
+  /**
+   * 创建应用公开只读 Token（仅返回一次明文；库内只存 sha256）。
+   * 目前无自动过期；可用 revokeAppPublicReadToken 撤销。后续可加 expires_at。
+   */
   createAppPublicReadToken(userId: string, appId: string): string {
-    const token = uuid().replace(/-/g, '');
+    const token = randomBytes(24).toString('hex');
+    const tokenHash = createHash('sha256').update(token).digest('hex');
     const now = new Date().toISOString();
     this.db
       .prepare(
         'INSERT INTO app_public_read_tokens (token, user_id, app_id, created_at) VALUES (?, ?, ?, ?)',
       )
-      .run(token, userId, appId, now);
+      .run(tokenHash, userId, appId, now);
     return token;
   }
 
   /** 校验 Token 并返回对应的 userId（仅当 token 属于该 appId 时）。 */
   resolveAppPublicReadToken(token: string, appId: string): string | null {
+    const tokenHash = createHash('sha256').update(token).digest('hex');
     const row = this.db
       .prepare('SELECT user_id FROM app_public_read_tokens WHERE token = ? AND app_id = ?')
+      .get(tokenHash, appId) as { user_id: string } | undefined;
+    // 兼容升级前明文存储的旧 token（读到后可逐步轮换）
+    if (row) return row.user_id;
+    const legacy = this.db
+      .prepare('SELECT user_id FROM app_public_read_tokens WHERE token = ? AND app_id = ?')
       .get(token, appId) as { user_id: string } | undefined;
-    return row?.user_id ?? null;
+    return legacy?.user_id ?? null;
+  }
+
+  /** 撤销某应用的公开只读 Token（可按明文 token 或撤销该 app 全部）。 */
+  revokeAppPublicReadToken(userId: string, appId: string, token?: string): number {
+    if (token) {
+      const tokenHash = createHash('sha256').update(token).digest('hex');
+      const r1 = this.db.prepare('DELETE FROM app_public_read_tokens WHERE user_id = ? AND app_id = ? AND token = ?').run(userId, appId, tokenHash);
+      const r2 = this.db.prepare('DELETE FROM app_public_read_tokens WHERE user_id = ? AND app_id = ? AND token = ?').run(userId, appId, token);
+      return (r1.changes ?? 0) + (r2.changes ?? 0);
+    }
+    const r = this.db.prepare('DELETE FROM app_public_read_tokens WHERE user_id = ? AND app_id = ?').run(userId, appId);
+    return r.changes ?? 0;
   }
 
   appBackendQueuePush(userId: string, appId: string, queueName: string, payload: string): void {
@@ -2648,6 +2671,9 @@ export class SqliteDatabaseAdapter {
   }
   resolveAppPublicReadToken(token: string, appId: string): Promise<string | null> {
     return Promise.resolve(this.db.resolveAppPublicReadToken(token, appId));
+  }
+  revokeAppPublicReadToken(userId: string, appId: string, token?: string): Promise<number> {
+    return Promise.resolve(this.db.revokeAppPublicReadToken(userId, appId, token));
   }
   appBackendQueuePush(userId: string, appId: string, queueName: string, payload: string): Promise<void> {
     this.db.appBackendQueuePush(userId, appId, queueName, payload);

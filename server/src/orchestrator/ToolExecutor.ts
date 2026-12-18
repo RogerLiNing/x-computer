@@ -70,6 +70,7 @@ import { withSpaceFolders } from '../spaces/SpaceAwareFS.js';
 import { grepDefinition, createGrepHandler } from './tools/grep.js';
 import { webSearchDefinition, createWebSearchHandler } from './tools/webSearch.js';
 import { httpRequestDefinition, createHttpRequestHandler } from './tools/httpRequest.js';
+import { assertPublicHttpUrl, safeFetch } from '../security/ssrf.js';
 import { htmlParserDefinition, createHtmlParserHandler } from './tools/htmlParser.js';
 import { jsonParserDefinition, createJsonParserHandler } from './tools/jsonParser.js';
 import { shellRunDefinition, createShellRunHandler } from './tools/shell/run.js';
@@ -1849,13 +1850,14 @@ export class ToolExecutor {
       async (input) => {
         const urlStr = String(input?.url ?? '').trim();
         if (!urlStr) throw new Error('http.request: url 必填');
+        await assertPublicHttpUrl(urlStr);
         const method = (String(input?.method ?? 'GET').toUpperCase()) || 'GET';
         const headers = input?.headers && typeof input.headers === 'object' ? (input.headers as Record<string, string>) : undefined;
         const body = input?.body != null ? String(input.body) : undefined;
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 15000);
         try {
-          const res = await fetch(urlStr, {
+          const res = await safeFetch(urlStr, {
             method,
             headers: headers ?? {},
             body: body !== undefined && body !== '' ? body : undefined,

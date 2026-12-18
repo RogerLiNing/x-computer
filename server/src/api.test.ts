@@ -36,7 +36,7 @@ describe('API', () => {
   });
 
   const workspaceRoot = path.join(os.tmpdir(), `x-computer-api-test-${Date.now()}`);
-  let app: any, orchestrator: any, sandboxFS: any, db: any;
+  let app: any, orchestrator: any, sandboxFS: any, db: any, anonAgent: any;
   const TEST_USER = 'test-api-user-' + Date.now();
   let createdTaskId: string;
   let createdStepId: string;
@@ -47,7 +47,10 @@ describe('API', () => {
     orchestrator = result.orchestrator;
     sandboxFS = result.sandboxFS;
     db = result.db;
+    anonAgent = request.agent(app);
     await sandboxFS.init();
+    // 建立匿名沙箱 cookie，后续 FS/shell 共用同一独立目录
+    await anonAgent.get('/api/fs');
   });
 
   describe('GET /api/health', () => {
@@ -511,14 +514,14 @@ describe('API', () => {
 
   describe('GET /api/fs', () => {
     it('缺少 path 时使用 / 列出根目录', async () => {
-      const res = await request(app).get('/api/fs');
+      const res = await anonAgent.get('/api/fs');
       expect(res.status).toBe(200);
       expect(res.body).toHaveProperty('path');
       expect(res.body).toHaveProperty('entries');
       expect(Array.isArray(res.body.entries)).toBe(true);
     });
     it('带 path 列出指定目录', async () => {
-      const res = await request(app).get('/api/fs').query({ path: '/文档' });
+      const res = await anonAgent.get('/api/fs').query({ path: '/文档' });
       expect(res.status).toBe(200);
       expect(res.body.path).toBe('/文档');
       expect(Array.isArray(res.body.entries)).toBe(true);
@@ -527,11 +530,11 @@ describe('API', () => {
 
   describe('GET /api/fs/read', () => {
     it('缺少 path 返回 400', async () => {
-      const res = await request(app).get('/api/fs/read');
+      const res = await anonAgent.get('/api/fs/read');
       expect(res.status).toBe(400);
     });
     it('读取存在的文件', async () => {
-      const res = await request(app).get('/api/fs/read').query({ path: '/备忘录.txt' });
+      const res = await anonAgent.get('/api/fs/read').query({ path: '/备忘录.txt' });
       expect(res.status).toBe(200);
       expect(res.body).toHaveProperty('content');
       expect(res.body).toHaveProperty('path', '/备忘录.txt');
@@ -540,11 +543,11 @@ describe('API', () => {
 
   describe('POST /api/fs/write', () => {
     it('缺少 path 或 content 返回 400', async () => {
-      const res = await request(app).post('/api/fs/write').send({ path: '/a.txt' });
+      const res = await anonAgent.post('/api/fs/write').send({ path: '/a.txt' });
       expect(res.status).toBe(400);
     });
     it('写入新文件成功', async () => {
-      const res = await request(app)
+      const res = await anonAgent
         .post('/api/fs/write')
         .send({ path: '/test-write.txt', content: 'hello test' });
       expect(res.status).toBe(200);
@@ -554,9 +557,9 @@ describe('API', () => {
     it('写入 HTML 实体编码内容时自动解码为原始 HTML', async () => {
       const encoded =
         '&lt;!DOCTYPE html&gt;\n&lt;html lang="zh"&gt;\n&lt;head&gt;&lt;meta charset="UTF-8"&gt;&lt;/head&gt;\n&lt;body&gt;Hi&lt;/body&gt;\n&lt;/html&gt;';
-      const writeRes = await request(app).post('/api/fs/write').send({ path: '/entity-test.html', content: encoded });
+      const writeRes = await anonAgent.post('/api/fs/write').send({ path: '/entity-test.html', content: encoded });
       expect(writeRes.status).toBe(200);
-      const readRes = await request(app).get('/api/fs/read').query({ path: '/entity-test.html' });
+      const readRes = await anonAgent.get('/api/fs/read').query({ path: '/entity-test.html' });
       expect(readRes.status).toBe(200);
       expect(readRes.body.content).toContain('<!DOCTYPE html>');
       expect(readRes.body.content).toContain('<body>Hi</body>');
@@ -566,11 +569,11 @@ describe('API', () => {
 
   describe('POST /api/fs/mkdir', () => {
     it('缺少 path 返回 400', async () => {
-      const res = await request(app).post('/api/fs/mkdir').send({});
+      const res = await anonAgent.post('/api/fs/mkdir').send({});
       expect(res.status).toBe(400);
     });
     it('创建目录成功', async () => {
-      const res = await request(app)
+      const res = await anonAgent
         .post('/api/fs/mkdir')
         .send({ path: '/test-dir' });
       expect(res.status).toBe(200);
@@ -580,11 +583,11 @@ describe('API', () => {
 
   describe('GET /api/fs/stat', () => {
     it('缺少 path 返回 400', async () => {
-      const res = await request(app).get('/api/fs/stat');
+      const res = await anonAgent.get('/api/fs/stat');
       expect(res.status).toBe(400);
     });
     it('获取文件 stat', async () => {
-      const res = await request(app).get('/api/fs/stat').query({ path: '/备忘录.txt' });
+      const res = await anonAgent.get('/api/fs/stat').query({ path: '/备忘录.txt' });
       expect(res.status).toBe(200);
       expect(res.body).toHaveProperty('size');
       expect(res.body).toHaveProperty('modified');
@@ -594,11 +597,11 @@ describe('API', () => {
 
   describe('POST /api/fs/rename', () => {
     it('缺少 oldPath 或 newPath 返回 400', async () => {
-      const res = await request(app).post('/api/fs/rename').send({ oldPath: '/a' });
+      const res = await anonAgent.post('/api/fs/rename').send({ oldPath: '/a' });
       expect(res.status).toBe(400);
     });
     it('重命名成功', async () => {
-      const res = await request(app)
+      const res = await anonAgent
         .post('/api/fs/rename')
         .send({ oldPath: '/test-write.txt', newPath: '/test-renamed.txt' });
       expect(res.status).toBe(200);
@@ -610,11 +613,11 @@ describe('API', () => {
 
   describe('POST /api/fs/delete', () => {
     it('缺少 path 返回 400', async () => {
-      const res = await request(app).post('/api/fs/delete').send({});
+      const res = await anonAgent.post('/api/fs/delete').send({});
       expect(res.status).toBe(400);
     });
     it('删除文件成功', async () => {
-      const res = await request(app)
+      const res = await anonAgent
         .post('/api/fs/delete')
         .send({ path: '/test-renamed.txt' });
       expect(res.status).toBe(200);
@@ -626,11 +629,11 @@ describe('API', () => {
 
   describe('POST /api/shell/exec', () => {
     it('缺少 command 返回 400', async () => {
-      const res = await request(app).post('/api/shell/exec').send({});
+      const res = await anonAgent.post('/api/shell/exec').send({});
       expect(res.status).toBe(400);
     });
     it('执行命令返回 stdout/stderr/exitCode', async () => {
-      const res = await request(app)
+      const res = await anonAgent
         .post('/api/shell/exec')
         .send({ command: 'echo hello' });
       expect(res.status).toBe(200);
@@ -762,14 +765,14 @@ describe('API', () => {
       expect(task.status).toBe('completed');
 
       // Agent 循环中 mock 了 file.write(pathToWrite, uniqueContent)，列出 文档 目录应有对应文件
-      const listRes = await request(app).get('/api/fs').query({ path: '文档' });
+      const listRes = await anonAgent.get('/api/fs').query({ path: '文档' });
       expect(listRes.status).toBe(200);
       const entries = listRes.body.entries as Array<{ name: string; type: string }>;
       const aiOutput = entries.find((e: { name: string }) => /^ai-output-\d+\.txt$/.test(e.name));
       expect(aiOutput).toBeDefined();
 
       const readPath = `文档/${aiOutput!.name}`;
-      const readRes = await request(app).get('/api/fs/read').query({ path: readPath });
+      const readRes = await anonAgent.get('/api/fs/read').query({ path: readPath });
       expect(readRes.status).toBe(200);
       expect(readRes.body.content).toContain(uniqueContent);
     });

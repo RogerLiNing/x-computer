@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 /** Server-verified sessions select the user. Header/query IDs are only consistency hints. */
 
 import type { Request, Response, NextFunction } from 'express';
@@ -11,12 +12,35 @@ declare global {
     interface Request {
       /** 当前请求关联的用户 ID（由 userContext 中间件注入） */
       userId: string;
+      /** 匿名访问时的独立沙箱键（避免回落共享全局 sandbox） */
+      anonSandboxKey?: string;
     }
   }
 }
 
 /** 无需登录即可访问的路径（登录/注册/验证码等） */
-const AUTH_PUBLIC_PATHS = ['/api/auth/logout', '/api/auth/login', '/api/auth/register', '/api/auth/captcha', '/api/auth/settings', '/api/llm/config', '/api/health'];
+const AUTH_PUBLIC_PATHS = [
+  '/api/auth/logout',
+  '/api/auth/login',
+  '/api/auth/register',
+  '/api/auth/captcha',
+  '/api/auth/settings',
+  '/api/llm/config',
+  '/api/health',
+];
+
+const ANON_COOKIE = 'x-anon-sandbox';
+const ANON_COOKIE_RE = /(?:^|;\s*)x-anon-sandbox=([\w-]{8,64})(?:;|$)/;
+
+function ensureAnonSandboxKey(req: Request, res: Response): string {
+  const raw = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
+  const matched = raw.match(ANON_COOKIE_RE)?.[1];
+  if (matched) return matched;
+  const key = randomBytes(16).toString('hex');
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.append('Set-Cookie', `${ANON_COOKIE}=${key}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure}`);
+  return key;
+}
 
 function isPublicPath(method: string, fullPath: string): boolean {
   if (AUTH_PUBLIC_PATHS.includes(fullPath)) return true;
@@ -48,7 +72,7 @@ export function userContextMiddleware(allowAnonymous = false) {
       }
       if(isPublicPath(req.method, fullPath)) {req.userId='anonymous';next();return;}
       if(req.method==='GET' && /^\/api\/x-apps\/backend\/kv\//.test(fullPath) && typeof req.headers['x-app-read-token']==='string') {req.userId='anonymous';next();return;}
-      if(allowAnonymous && !req.headers['x-user-id'] && !req.query.userId) {req.userId='anonymous';next();return;}
+      if(allowAnonymous && !req.headers['x-user-id'] && !req.query.userId) {req.userId='anonymous';req.anonSandboxKey=ensureAnonSandboxKey(req,res);next();return;}
       res.status(401).json({error:'请先登录',code:'UNAUTHORIZED'});
     } catch {res.status(503).json({error:'登录验证暂不可用'});}
   };

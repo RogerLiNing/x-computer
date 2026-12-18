@@ -77,7 +77,7 @@ export function PasswordGeneratorApp({ windowId }: Props) {
 
   useEffect(() => {
     try {
-      const raw = localStorage.getItem('password-history');
+      const raw = sessionStorage.getItem('password-history');
       setHistory(raw ? JSON.parse(raw) : []);
     } catch { setHistory([]); }
   }, []);
@@ -85,7 +85,7 @@ export function PasswordGeneratorApp({ windowId }: Props) {
   const saveHistory = (p: GeneratedPassword) => {
     const updated = [p, ...history.filter(h => h.value !== p.value)].slice(0, 20);
     setHistory(updated);
-    localStorage.setItem('password-history', JSON.stringify(updated));
+    sessionStorage.setItem('password-history', JSON.stringify(updated));
   };
 
   const regenerate = useCallback(() => {

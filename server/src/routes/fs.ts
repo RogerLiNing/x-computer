@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { saveOfficeEdit } from '../office/edit.js';
 import { withSpaceFolders } from '../spaces/SpaceAwareFS.js';
 import type { SpaceDb } from '../spaces/SpaceStore.js';
+import { resolveSandboxOwnerId } from '../middleware/sandboxOwner.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
 
@@ -22,9 +23,16 @@ async function getUserFS(
   manager?: UserSandboxManager,
   db?: SpaceDb,
 ): Promise<SandboxFS> {
-  if (manager && req.userId && req.userId !== 'anonymous') {
-    const sandbox = await manager.getForUser(req.userId);
-    return withSpaceFolders(sandbox.sandboxFS, req.userId, db, manager.getBasePath());
+  const owner = resolveSandboxOwnerId(req);
+  if (manager && owner) {
+    const sandbox = await manager.getForUser(owner);
+    // 匿名会话不挂载跨用户 Space 文件夹
+    if (req.userId === 'anonymous') return sandbox.sandboxFS;
+    return withSpaceFolders(sandbox.sandboxFS, owner, db, manager.getBasePath());
+  }
+  // 无独立身份时不回落共享全局 sandbox（避免匿名串数据）
+  if (req.userId === 'anonymous') {
+    throw new Error('匿名会话缺少独立沙箱，请刷新页面后重试');
   }
   return defaultFS;
 }
