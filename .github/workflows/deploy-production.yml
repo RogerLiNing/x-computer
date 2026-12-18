@@ -9,6 +9,9 @@ concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+permissions:
+  contents: write
+
 jobs:
   deploy:
     name: Build and deploy to frp
@@ -31,4 +34,5 @@ jobs:
           DEPLOY_HOST: root@220.167.101.123
           DEPLOY_PATH: /apps/x-computer
           SSH_PRIVATE_KEY: ${{ secrets.FRP_DEPLOY_SSH_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci-deploy.sh
