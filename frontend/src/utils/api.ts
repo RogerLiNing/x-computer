@@ -17,6 +17,7 @@ import type { ToolCallRecord } from '@/components/shared';
 export interface ChatRunArtifact { path: string; name: string; size: number; ownerName?:string }
 export type ChatRunStatus = 'running' | 'stopping' | 'completed' | 'paused' | 'interrupted' | 'failed' | 'blocked';
 export interface ChatRunSnapshot {
+  executionPlan?: Array<{tool:string; title:string; callId?:string}>;
   userQuestion?: { id: string; toolCallId: string; question: string; options: string[]; status: 'pending' | 'answered' | 'cancelled'; answer?: string };
   sendApproval?: { sender?: { accountId: string; label: string }; id: string; toolCallId: string; toolName: string; input: Record<string, string>; hash: string;
     expiresAt: number; status: 'pending' | 'approved' | 'executing' | 'completed' | 'rejected' };
@@ -50,6 +51,8 @@ export interface AssistantWorkbenchData {
 }
 export interface ChatRunStarted extends Partial<ChatRunSnapshot> { runId: string; sessionId: string; status: ChatRunStatus; serverPersisted: true }
 export interface ChatAgentResult {
+  toolCalls?: ToolCallRecord[];
+  executionPlan?: ChatRunSnapshot['executionPlan'];
   content: string;
   loadedToolNames?: string[];
   runId?: string;
@@ -1524,7 +1527,8 @@ export const api = {
       userMessage?: { content: string; images?: string[]; attachedFiles?: Array<{ name: string; path: string }> };
     },
     onToolEvent: (event: { type: string; id?: string; toolName?: string; input?: object; output?: unknown; error?: string; duration?: number }) => void,
-    opts?: AbortSignal | { signal?: AbortSignal; onContentChunk?: (chunk: string) => void; onRunStarted?: (run: ChatRunStarted) => void },
+    opts?: AbortSignal | { signal?: AbortSignal; onContentChunk?: (chunk: string) => void; onRunStarted?: (run: ChatRunStarted) => void;
+      onPlan?: (update: Pick<ChatRunSnapshot, 'id' | 'updatedAt' | 'executionPlan'>) => void },
   ): Promise<ChatAgentResult> => {
     const optsObj = opts && typeof opts === 'object' && !('aborted' in opts) ? opts : { signal: opts as AbortSignal | undefined };
     const signal = optsObj.signal;
@@ -1563,6 +1567,8 @@ export const api = {
                 const obj = JSON.parse(data);
                 if (eventType === 'run_started') {
                   optsObj.onRunStarted?.(obj);
+                } else if (eventType === 'execution_plan') {
+                  optsObj.onPlan?.(obj);
                 } else if (eventType === 'tool_start') {
                   onToolEvent({ type: 'tool_start', id: obj.id, toolName: obj.toolName, input: obj.input });
                 } else if (eventType === 'tool_complete') {

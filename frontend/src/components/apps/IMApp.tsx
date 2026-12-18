@@ -879,7 +879,7 @@ export function IMApp() {
                             <span className={`text-[11px] truncate ${isStreaming ? 'text-[#38bdf8] font-medium' : 'text-zinc-400'}`}>
                               {isStreaming
                                 ? botStream?.activeTool
-                                  ? `正在调用 ${botStream.activeTool}…`
+                                  ? `${botStream.activeTool}…`
                                   : '正在输出中…'
                                 : b.signature}
                             </span>

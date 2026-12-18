@@ -1,3 +1,4 @@
+import { ExecutionProgress } from '@/components/shared/ExecutionProgress';
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {returnedExpertId,openReturnedExpert} from '@/utils/openNotificationLink';
 
@@ -1640,6 +1641,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
               },
               {
                 signal,
+                onPlan: chatRun.onPlan,
                 onRunStarted: (run) => {
                   if (sendEpoch !== sendEpochRef.current) return;
                   activeRunIdRef.current = run.runId;
@@ -1959,6 +1961,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
         },
         {
           signal,
+          onPlan: chatRun.onPlan,
           onRunStarted: (run) => {
             if (sendEpoch !== sendEpochRef.current) return;
             activeRunIdRef.current = run.runId;
@@ -2692,13 +2695,10 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
               }`}
             >
               {/* 工具调用列表：可展开查看详情 */}
-              {msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0 && (
-                <details open={showAdvancedTools} className="space-y-1">
-                  <summary className="cursor-pointer py-2 text-sm text-gray-400">看看我是怎么做的</summary>
-                  {msg.toolCalls.map((tc) => (
-                    <ToolCallBlock key={tc.id} tc={tc} onAction={(text) => setInput(text)} />
-                  ))}
-                </details>
+              {msg.role === 'assistant' && (
+                <ExecutionProgress calls={msg.toolCalls}
+                  run={chatRun.runs.find(run => run.id === msg.runId || run.assistantMessageId === msg.id)}
+                  render={tc => <ToolCallBlock compact key={tc.id} tc={tc} onAction={(text) => setInput(text)} />} />
               )}
               {(msg.content || (msg.role === 'assistant' && isLoading && messages[messages.length - 1]?.id === msg.id)) && (
                 <div className={msg.toolCalls?.length ? 'mt-2' : ''}>

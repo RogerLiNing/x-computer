@@ -1,3 +1,4 @@
+import { callState, describeCall } from './toolPresentation';
 /**
  * 工具调用展示块 - 在对话中展示工具调用状态和结果
  */
@@ -10,11 +11,12 @@ import { ActionCard, extractActionCard } from './ActionCard';
 
 interface ToolCallBlockProps {
   tc: ToolCallRecord;
+  compact?: boolean;
   /** Receives the message of a clicked card action; the caller puts it into the composer. */
   onAction?: (message: string) => void;
 }
 
-export function ToolCallBlock({ tc, onAction }: ToolCallBlockProps) {
+export function ToolCallBlock({ tc, onAction, compact }: ToolCallBlockProps) {
   const [expanded, setExpanded] = useState(false);
   const card = tc.status === 'completed' ? extractActionCard(tc.output) : undefined;
   const tools = useConnectionStore((s) => s.tools);
@@ -35,7 +37,7 @@ export function ToolCallBlock({ tc, onAction }: ToolCallBlockProps) {
       <XCircle size={10} className="text-red-400 shrink-0" />
     );
 
-  const outputStr =
+  const outputStr = !expanded ? undefined :
     tc.error != null
       ? String(tc.error)
       : tc.output != null
@@ -44,10 +46,17 @@ export function ToolCallBlock({ tc, onAction }: ToolCallBlockProps) {
           : JSON.stringify(tc.output, null, 2)
         : '';
 
-  const hasDetail = (tc.input && Object.keys(tc.input).length > 0) || outputStr;
+  const hasDetail = (tc.input && Object.keys(tc.input).length > 0) || tc.error != null || tc.output != null;
 
+  const summary = describeCall(tc, toolDisplayName);
   return (
-    <div className="mt-1.5 rounded-lg border border-white/10 bg-white/5 overflow-hidden">
+    <div className={compact ? 'min-w-0' : 'mt-1.5 rounded-lg border border-white/10 bg-white/5 overflow-hidden'}>
+      {compact ? <button type="button" aria-expanded={expanded} disabled={!hasDetail}
+        className="tool-activity flex w-full items-baseline gap-1.5 py-0.5 text-left text-sm leading-6 text-gray-400 hover:text-gray-200"
+        onClick={() => setExpanded(value => !value)}>
+        <span className={callState(tc) === '失败' ? 'shrink-0 text-red-400' : 'shrink-0 font-medium text-gray-300'}>{summary.action}</span>
+        <span className="truncate" title={summary.target}>{summary.target}</span>
+      </button> : (
       <button
         type="button"
         className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-white/5 transition-colors"
@@ -70,9 +79,10 @@ export function ToolCallBlock({ tc, onAction }: ToolCallBlockProps) {
             <span className="text-gray-400/60 ml-1">({tc.duration}ms)</span>
           )}
         </span>
-      </button>
+      </button>)}
       {expanded && hasDetail && (
         <div className="px-2.5 py-1.5 text-[10px] text-gray-400/80 border-t border-white/5 space-y-1 max-h-32 overflow-auto">
+          {compact && <div className="text-xs text-gray-300">{toolDisplayName}{tc.duration != null && ` · ${tc.duration} ms`}</div>}
           {tc.input && Object.keys(tc.input).length > 0 && (
             <div>
               <span className="text-gray-400/60">输入:</span>

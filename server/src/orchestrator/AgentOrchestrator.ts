@@ -1,3 +1,4 @@
+import { planningTools, prepareBatch, type PlanStep } from './executionPlan.js';
 import { canConfigureUserLLM } from '../llm/userConfigAccess.js';
 import { runAgentOnNode } from '../nodes/agentProvider.js';
 import { EventEmitter } from 'events';
@@ -546,6 +547,7 @@ export class AgentOrchestrator extends EventEmitter {
   }
 
   async runChatAgentLoop(params: {
+    executionPlan?: PlanStep[];
     inputImages?: ModelImage[];
     messages: ChatMessage[];
     llmConfig: TaskLLMConfig;
@@ -660,10 +662,16 @@ export class AgentOrchestrator extends EventEmitter {
       }));
       if (compacted) await checkpoint();
       signal?.throwIfAborted();
+      const plan = params.executionPlan;
+      const modelTools = plan ? planningTools(tools, plan.length === 0) : tools;
+      const modelMessages = plan ? messages.map(message => message.role !== 'system' ? message : {
+        ...message, content: message.content + '\n需要使用工具时，先制定执行计划，在首个工具的 _executionPlan 中列出全部预计步骤（包括搜索与加载工具，每次调用对应一步，首项必须是本次工具），界面会自动显示计划，正文不要重复列出，每项 tool 为工具名，title 为简短的中文目标，不含敏感参数。按序执行并核对回执，失败时调整。调整时仅重新提交从本次调用开始的剩余计划。纯对话直接回答。\n当前计划（已调用的步骤以实际回执为准）' +
+          JSON.stringify(plan.map(({tool,title,callId}) => ({tool,title,已调用:!!callId}))),
+      }) : messages;
       let result = onContentChunk
         ? await callLLMWithToolsStream(
             {
-              messages,
+              messages: modelMessages,
               inputImages: params.inputImages,
               providerId: llmConfig.providerId,
               modelId: llmConfig.modelId,
@@ -672,12 +680,12 @@ export class AgentOrchestrator extends EventEmitter {
               apiType: llmConfig.apiType,
               signal,
             },
-            tools,
+            modelTools,
             (chunk) => { signal?.throwIfAborted(); onContentChunk(chunk); },
           )
         : await callLLMWithTools(
             {
-              messages,
+              messages: modelMessages,
               inputImages: params.inputImages,
               providerId: llmConfig.providerId,
               modelId: llmConfig.modelId,
@@ -686,7 +694,7 @@ export class AgentOrchestrator extends EventEmitter {
               apiType: llmConfig.apiType,
               signal,
             },
-            tools,
+            modelTools,
           );
       signal?.throwIfAborted();
       const usedCallIds = new Set(messages.flatMap((message) => [
@@ -698,6 +706,7 @@ export class AgentOrchestrator extends EventEmitter {
         usedCallIds.add(id);
         return { ...call, id };
       }) };
+      if (plan) prepareBatch(plan, result.toolCalls, tools);
       lastContent = result.content ?? '';
       if (!result.toolCalls?.length && !lastContent.trim()) {
         // 空回复不是完成：先提醒模型重答一次，仍为空则如实告诉用户。

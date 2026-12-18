@@ -137,5 +137,11 @@ export function useChatRun(sessionId: string | null, onSettled: (run: ChatRunSna
   }, [commit]);
 
   const visibleRun = run?.sessionId === sessionId ? run : null;
-  return { run: visibleRun, runs: runs.filter((item) => item.sessionId === sessionId), error, restoring, isRunning: isChatRunActive(visibleRun), track, accept, follow, refresh, stop: () => act('stop'), resume: () => act('resume') };
+  const onPlan = (update: Pick<ChatRunSnapshot, 'id' | 'updatedAt' | 'executionPlan'>) => {
+    const current = runRef.current;
+    if (current?.id === update.id && isChatRunActive(current)) {
+      commit({ ...current, executionPlan: update.executionPlan, updatedAt: update.updatedAt });
+    }
+  };
+  return { onPlan, run: visibleRun, runs: runs.filter((item) => item.sessionId === sessionId), error, restoring, isRunning: isChatRunActive(visibleRun), track, accept, follow, refresh, stop: () => act('stop'), resume: () => act('resume') };
 }

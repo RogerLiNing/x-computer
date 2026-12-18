@@ -1,3 +1,5 @@
+import type { ChatRunSnapshot } from '@/utils/api';
+import type { ToolCallRecord } from '@/components/shared/types';
 import { create } from 'zustand';
 
 export interface AttachedFileItem {
@@ -5,7 +7,7 @@ export interface AttachedFileItem {
   path: string;
 }
 
-export interface ToolStep {
+export interface ToolStep extends Pick<ToolCallRecord, 'input' | 'output' | 'error'> {
   id: string;
   name: string;
   status: 'running' | 'done' | 'error';
@@ -19,6 +21,8 @@ export interface ChatBubble {
   images?: string[];
   attachedFiles?: AttachedFileItem[];
   toolSteps?: ToolStep[];
+  toolCalls?: ToolCallRecord[];
+  executionPlan?: ChatRunSnapshot['executionPlan'];
   createdAt?: string;
 }
 

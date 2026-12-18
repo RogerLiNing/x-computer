@@ -10,13 +10,14 @@ import {
   type AttachedFileItem,
   type ChatBubble,
 } from '@/store/imChatStore';
-import { MarkdownContent, MarkdownWithThink } from '@/components/shared';
+import { ExecutionProgress } from '@/components/shared/ExecutionProgress';
+import { describeCall } from '@/components/shared/toolPresentation';
+import { MarkdownContent, MarkdownWithThink, ToolCallBlock } from '@/components/shared';
 import { BotCapabilitiesDrawer } from './BotCapabilitiesDrawer';
 import { acknowledgeOpenedBot, clearBotFlashIfViewing, notifyIncomingBotMessage } from '@/utils/imBotAttention';
-import { applyBotToolEvent, finishRunningToolSteps } from '@/utils/imToolSteps';
+import { applyBotToolEvent, botToolCalls, finishRunningToolSteps } from '@/utils/imToolSteps';
 import {
   Bot,
-  Check,
   Download,
   FileText,
   Film,
@@ -31,7 +32,6 @@ import {
   Send,
   Smile,
   Square,
-  Wrench,
   X,
 } from 'lucide-react';
 
@@ -52,7 +52,7 @@ function formatToolLabel(name: string): string {
   if (n.includes('email')) return '处理邮件';
   if (n.includes('schedule') || n.includes('reminder')) return '设置提醒/日程';
   if (n.includes('work_group')) return '拉起协作群聊';
-  return name;
+  return '使用工具';
 }
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
@@ -247,7 +247,11 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
         setSessionId(sid);
         updateTabMeta(botId, { sessionId: sid });
 
-        const list = await api.getChatMessages(sid, 120);
+        const [list, history] = await Promise.all([
+          api.getChatMessages(sid, 120),
+          api.listChatRuns(sid).catch(() => ({ runs: [] })),
+        ]);
+        const runs = new Map(history.runs.map(run => [run.assistantMessageId, run]));
         if (cancelled) return;
         // 避免在请求期间该 Bot 已开始流式输出而被覆盖
         if (!useImChatStore.getState().streamingByBot[botId]?.sending) {
@@ -259,6 +263,8 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
                 id: m.id,
                 role: m.role as 'user' | 'assistant',
                 content: m.content,
+                executionPlan: runs.get(m.id)?.executionPlan,
+                toolCalls: runs.get(m.id)?.toolCalls ?? (Array.isArray(m.toolCalls) ? m.toolCalls : undefined),
                 images: Array.isArray(m.images) ? m.images : undefined,
                 attachedFiles: Array.isArray(m.attachedFiles) ? m.attachedFiles : undefined,
                 createdAt: m.createdAt,
@@ -502,7 +508,10 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
         },
         (ev) => {
           if (ev.type === 'tool_start' && ev.toolName) {
-            setBotStreaming(targetBotId, { activeTool: ev.toolName });
+            const { action, target } = describeCall({
+              id: ev.id ?? '', toolName: ev.toolName, status: 'running', input: ev.input as Record<string, unknown>,
+            }, formatToolLabel(ev.toolName));
+            setBotStreaming(targetBotId, { activeTool: action + ' ' + target });
             setBotMessages(targetBotId, (prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, toolSteps: applyBotToolEvent(m.toolSteps ?? [], ev) } : m)),
             );
@@ -516,6 +525,9 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
         },
         {
           signal: controller.signal,
+          onPlan: ({ executionPlan }) => {
+            setBotMessages(targetBotId, prev => prev.map(m => m.id === assistantId ? { ...m, executionPlan } : m));
+          },
           onContentChunk: (chunk) => {
             setBotMessages(targetBotId, (prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + chunk } : m)),
@@ -525,10 +537,13 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
         },
       );
 
-      if (res?.content) {
-        setBotMessages(targetBotId, (prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, content: res.content } : m)),
-        );
+      setBotMessages(targetBotId, prev => prev.map(m => m.id === assistantId ? {
+        ...m, content: res.content || m.content,
+        executionPlan: res.executionPlan ?? m.executionPlan,
+        toolCalls: res.toolCalls?.length ? res.toolCalls : undefined,
+        toolSteps: res.toolCalls?.length ? undefined : m.toolSteps,
+      } : m));
+      if (res.content) {
         updateTabMeta(targetBotId, { lastPreview: res.content.slice(0, 36), lastTime: Date.now() });
         incrementTabUnreadIfInactive(targetBotId);
         notifyIncomingBotMessage(targetBotId);
@@ -537,14 +552,13 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
       if ((err as Error)?.name !== 'AbortError') {
         const msg = err instanceof Error ? err.message : '发送失败';
         if (useImChatStore.getState().activeBotId === targetBotId) setError(msg);
-        setBotMessages(targetBotId, (prev) => prev.filter((m) => !(m.id === assistantId && !m.content)));
+        setBotMessages(targetBotId, (prev) => prev.filter((m) => !(m.id === assistantId && !m.content && !m.toolSteps?.length && !m.executionPlan?.length)));
       }
     } finally {
-      const aborted = controller.signal.aborted;
       setBotMessages(targetBotId, (prev) =>
         prev.map((m) =>
           m.id === assistantId && m.toolSteps
-            ? { ...m, toolSteps: finishRunningToolSteps(m.toolSteps, aborted ? 'error' : 'done') }
+            ? { ...m, toolSteps: finishRunningToolSteps(m.toolSteps, 'error') }
             : m,
         ),
       );
@@ -727,7 +741,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
                       <div className={`text-[10px] truncate ${isTabStreaming ? 'text-[#38bdf8] font-medium' : 'text-zinc-400'}`}>
                         {isTabStreaming
                           ? tabStream?.activeTool
-                            ? `正在${formatToolLabel(tabStream.activeTool)}…`
+                            ? `${tabStream.activeTool}…`
                             : '正在输出中…'
                           : t.lastPreview || t.signature || t.role}
                       </div>
@@ -782,7 +796,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
           <div className="text-[10px] text-zinc-400 truncate mt-0.5">
             {sending ? (
               <span className="text-[#0099ff]">
-                {activeTool ? `正在使用工具 ${activeTool}…` : '对方正在输入…'}
+                {activeTool ? `${activeTool}…` : '对方正在输入…'}
               </span>
             ) : (
               signature || '在线 · 随时可聊'
@@ -859,7 +873,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
             const isUser = m.role === 'user';
             const trimmedContent = m.content.trim();
             const hasMedia = Boolean(m.images?.length || m.attachedFiles?.length);
-            const hasToolSteps = Boolean(m.toolSteps?.length);
+            const hasToolSteps = Boolean(m.toolSteps?.length || m.toolCalls?.length || m.executionPlan?.length);
             const isStreamingThis = !isUser && sending && idx === messages.length - 1;
 
             // 如果既没有正文、也没有媒体、也没有工具步骤且已不在生成中，直接不渲染空占位气泡
@@ -878,36 +892,14 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
                 </div>
 
                 <div className={`max-w-[82%] flex flex-col gap-1.5 ${isUser ? 'items-end' : 'items-start'}`}>
-                  {/* 精致紧凑的工具调用进度胶囊 */}
                   {!isUser && hasToolSteps && (
-                    <div className="flex flex-col items-stretch gap-1 w-full min-w-[160px]">
-                      {m.toolSteps!.map((step) => (
-                        <div
-                          key={step.id}
-                          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
-                            step.status === 'running'
-                              ? 'bg-[#222226] border-[#0099ff]/35 text-zinc-200'
-                              : step.status === 'error'
-                                ? 'bg-rose-500/10 border-rose-500/25 text-rose-300'
-                                : 'bg-[#202024] border-white/[0.07] text-zinc-400'
-                          }`}
-                          title={step.name}
-                        >
-                          {step.status === 'running' ? (
-                            <Loader2 size={11} className="animate-spin text-[#0099ff] shrink-0" />
-                          ) : step.status === 'error' ? (
-                            <X size={11} className="text-rose-400 shrink-0" />
-                          ) : (
-                            <Check size={11} className="text-emerald-400 shrink-0" />
-                          )}
-                          <span>{formatToolLabel(step.name)}</span>
-                          {step.status === 'done' && typeof step.duration === 'number' && step.duration > 0 && (
-                            <span className="text-[10px] text-zinc-500">
-                              {(step.duration / 1000).toFixed(1)}s
-                            </span>
-                          )}
-                        </div>
-                      ))}
+                    <div className="w-full min-w-0">
+                      <ExecutionProgress
+                        calls={m.toolCalls ?? botToolCalls(m.toolSteps ?? [])}
+                        executionPlan={m.executionPlan}
+                        running={isStreamingThis}
+                        render={tc => <ToolCallBlock compact key={tc.id} tc={tc} onAction={setInput} />}
+                      />
                     </div>
                   )}
 

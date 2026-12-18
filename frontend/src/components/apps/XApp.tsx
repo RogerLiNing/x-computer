@@ -1,3 +1,4 @@
+import { ExecutionProgress } from '@/components/shared/ExecutionProgress';
 import { useChatDraft } from '@/hooks/useChatDraft';
 import {useReminderMessages,mergeConcurrentReminders,type ReminderMessage} from '@/hooks/useReminderMessages';
 import { shouldSubmitChat } from './ChatApp/chatHelpers';
@@ -6,7 +7,7 @@ import { shouldSubmitChat } from './ChatApp/chatHelpers';
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Brain, Send, Loader2, Bell, Key, HelpCircle, Info, Sparkles, Play, Clock, Bot, User, Wrench, ChevronDown, ChevronRight, CheckCircle2, XCircle, Copy, Check, Users, MessageCircle, Square, MessageSquare, Plus } from 'lucide-react';
+import { Brain, Send, Loader2, Bell, Key, HelpCircle, Info, Sparkles, Play, Clock, Bot, User, ChevronDown, ChevronRight, CheckCircle2, Copy, Check, Users, MessageCircle, Square, MessageSquare, Plus } from 'lucide-react';
 import { useDesktopStore } from '@/store/desktopStore';
 import { useConnectionStore } from '@/store/connectionStore';
 import { useLLMConfigStore } from '@/store/llmConfigStore';
@@ -16,7 +17,7 @@ import { useTaskStore } from '@/store/taskStore';
 import { setMiniAppsFromApi } from '@/appRegistry';
 import { api, type ChatRunSnapshot, type ChatRunArtifact } from '@/utils/api';
 import { buildComputerContext, formatComputerContextForPrompt, formatTaskSummaryForPrompt } from '@/utils/computerContext';
-import { MarkdownContent, type ToolCallRecord } from '@/components/shared';
+import { MarkdownContent, ToolCallBlock as SharedToolCallBlock, type ToolCallRecord } from '@/components/shared';
 import { LivingAIStatusPanel } from './XApp/LivingAIStatusPanel';
 import { useChatRun } from './ChatApp/useChatRun';
 import { ChatRunPanel } from './ChatApp/ChatRunPanel';
@@ -48,6 +49,7 @@ const TYPE_LABELS: Record<string, { label: string; icon: typeof Info }> = {
 };
 
 interface ChatMessage {
+  runId?: string;
   id: string;
   role: 'user' | 'assistant';
   content: string;
@@ -112,13 +114,6 @@ function TeamRunResultCard({ input, output }: { input?: Record<string, unknown>;
 
 /** 可展开的工具调用块（与 AI 助手一致）；群组/团队执行用专用卡片展示协作过程 */
 function ToolCallBlock({ tc }: { tc: ToolCallRecord }) {
-  const [expanded, setExpanded] = useState(false);
-  const tools = useConnectionStore((s) => s.tools);
-  const fetchTools = useConnectionStore((s) => s.fetchTools);
-  useEffect(() => {
-    fetchTools();
-  }, [fetchTools]);
-  const toolDisplayName = tools.find((t) => t.name === tc.toolName)?.displayName ?? tc.toolName;
   const isGroupRun = tc.toolName === 'x.run_group' && tc.status === 'completed' && tc.output != null && typeof tc.output === 'object' && 'results' in (tc.output as object);
   const isTeamRun = tc.toolName === 'x.run_team' && tc.status === 'completed' && tc.output != null;
   if (isGroupRun) {
@@ -127,70 +122,7 @@ function ToolCallBlock({ tc }: { tc: ToolCallRecord }) {
   if (isTeamRun) {
     return <TeamRunResultCard input={tc.input as Record<string, unknown>} output={tc.output} />;
   }
-  const statusIcon =
-    tc.status === 'running' ? (
-      <Loader2 size={10} className="text-blue-400 animate-spin shrink-0" />
-    ) : tc.status === 'completed' ? (
-      <CheckCircle2 size={10} className="text-green-400 shrink-0" />
-    ) : (
-      <XCircle size={10} className="text-red-400 shrink-0" />
-    );
-  const outputStr =
-    tc.error != null
-      ? String(tc.error)
-      : tc.output != null
-        ? typeof tc.output === 'string'
-          ? tc.output
-          : JSON.stringify(tc.output, null, 2)
-        : '';
-  const hasDetail = (tc.input && Object.keys(tc.input).length > 0) || outputStr;
-  return (
-    <div className="mt-1.5 rounded-lg border border-white/10 bg-white/5 overflow-hidden">
-      <button
-        type="button"
-        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-white/5 transition-colors"
-        onClick={() => hasDetail && setExpanded((e) => !e)}
-      >
-        {hasDetail ? (
-          expanded ? (
-            <ChevronDown size={10} className="text-desktop-muted shrink-0" />
-          ) : (
-            <ChevronRight size={10} className="text-desktop-muted shrink-0" />
-          )
-        ) : (
-          <span className="w-[10px]" />
-        )}
-        <Wrench size={10} className="text-desktop-muted shrink-0" />
-        {statusIcon}
-        <span className="text-[10px] text-desktop-muted truncate flex-1">
-          {toolDisplayName}
-          {tc.duration != null && tc.status !== 'running' && (
-            <span className="text-desktop-muted/60 ml-1">({tc.duration}ms)</span>
-          )}
-        </span>
-      </button>
-      {expanded && hasDetail && (
-        <div className="px-2.5 py-1.5 text-[10px] text-desktop-muted/80 border-t border-white/5 space-y-1 max-h-32 overflow-auto">
-          {tc.input && Object.keys(tc.input).length > 0 && (
-            <div>
-              <span className="text-desktop-muted/60">输入:</span>
-              <pre className="mt-0.5 whitespace-pre-wrap break-words font-mono">
-                {JSON.stringify(tc.input, null, 2)}
-              </pre>
-            </div>
-          )}
-          {outputStr && (
-            <div>
-              <span className="text-desktop-muted/60">{tc.error ? '错误:' : '输出:'}</span>
-              <pre className="mt-0.5 whitespace-pre-wrap break-words font-mono text-desktop-text/90">
-                {outputStr.length > 500 ? outputStr.slice(0, 500) + '...' : outputStr}
-              </pre>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
+  return <SharedToolCallBlock compact tc={tc} />;
 }
 
 export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) {
@@ -573,7 +505,9 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
         },
         {
           signal: controller.signal,
-          onRunStarted: (run) => { if (sendEpoch !== sessionRequestRef.current) return; activeRunIdRef.current = run.runId; chatRun.track(run); },
+          onPlan: chatRun.onPlan,
+          onRunStarted: (run) => { if (sendEpoch !== sessionRequestRef.current) return; activeRunIdRef.current = run.runId; chatRun.track(run);
+            setMessages(prev => prev.map(item => item.id === replyId ? { ...item, runId: run.runId } : item)); },
           onContentChunk: (chunk) => {
             useDigitalHumanStore.getState().setActivity('speaking', 1400);
             setMessages((prev) => {
@@ -974,12 +908,10 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
                       : 'bg-white/5 text-desktop-text/90 border border-white/5'
                   }`}
                 >
-                  {m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0 && (
-                    <div className="space-y-1">
-                      {m.toolCalls.map((tc) => (
-                        <ToolCallBlock key={tc.id} tc={tc} />
-                      ))}
-                    </div>
+                  {m.role === 'assistant' && (
+                    <ExecutionProgress calls={m.toolCalls}
+                      run={chatRun.runs.find(run => run.id === m.runId || run.assistantMessageId === m.id)}
+                      render={tc => <ToolCallBlock key={tc.id} tc={tc} />} />
                   )}
                   {(m.content || (m.role === 'assistant' && loading && messages[messages.length - 1]?.id === m.id)) && (
                     <div className={m.toolCalls?.length ? 'mt-2' : ''}>
