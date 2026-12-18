@@ -21,6 +21,12 @@ chmod 600 "$KEY"
 SSH_OPTS=(-i "$KEY" -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes)
 
 echo ">>> 打包"
+PATHS=()
+for path in server shared frontend workflow-engine node-agent packages scripts docs docker package.json package-lock.json .nvmrc .gitignore README.md; do
+  if [[ -e "$ROOT/$path" ]]; then
+    PATHS+=("$path")
+  fi
+done
 COPYFILE_DISABLE=1 tar -czf "$TARBALL" \
   --exclude 'node_modules' \
   --exclude '.git' \
@@ -32,8 +38,7 @@ COPYFILE_DISABLE=1 tar -czf "$TARBALL" \
   --exclude 'server/.x-config.json' \
   --exclude 'scripts/deploy.config.json' \
   -C "$ROOT" \
-  server shared frontend workflow-engine node-agent packages scripts docs skills docker \
-  package.json package-lock.json .nvmrc .gitignore README.md
+  "${PATHS[@]}"
 
 echo ">>> 上传到 $DEPLOY_HOST:$DEPLOY_PATH"
 scp "${SSH_OPTS[@]}" "$TARBALL" "$DEPLOY_HOST:/tmp/x-computer-deploy.tar.gz"
