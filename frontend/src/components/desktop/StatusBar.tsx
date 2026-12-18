@@ -3,6 +3,7 @@ import { useDesktopStore } from '@/store/desktopStore';
 import { useConfigStore } from '@/store/configStore';
 import { useConnectionStore } from '@/store/connectionStore';
 import { Wifi, WifiOff, Battery, Lock, Search } from 'lucide-react';
+import { BrandMark } from '@/brand/BrandMark';
 
 export function StatusBar() {
   const { connected } = useConnectionStore();
@@ -18,8 +19,10 @@ export function StatusBar() {
     <div className="h-7 bg-black/30 backdrop-blur-md flex items-center px-3 sm:px-4 gap-2 sm:gap-3 z-50 relative text-[10px] sm:text-[11px]">
       {/* Left: brand */}
       <div className="font-semibold text-desktop-text/70 flex items-center gap-1.5 truncate min-w-0">
-        <span className="text-desktop-highlight font-bold shrink-0">X</span>
-        <span className="hidden sm:inline">Computer</span>
+        <BrandMark size={16} className="shrink-0" />
+        <span className="hidden sm:inline tracking-tight">
+          <span className="text-desktop-highlight">X</span>-Computer
+        </span>
       </div>
 
       <div className="flex-1" />

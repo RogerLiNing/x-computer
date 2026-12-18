@@ -23,6 +23,7 @@ import { SearchLauncher } from './SearchLauncher';
 import { LockScreen } from './LockScreen';
 import { StatusBar } from './StatusBar';
 import { OnboardingOverlay } from '@/components/OnboardingOverlay';
+import { WallpaperLayer } from '@/brand/WallpaperLayer';
 
 const MobileChatApp = lazy(() =>
   import('@/components/apps/ChatApp').then((module) => ({ default: module.ChatApp })),
@@ -157,15 +158,7 @@ export function Desktop() {
           if (cfg.contextMenu.visible) hideContextMenu();
         }}
       >
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            background:
-              'radial-gradient(ellipse at 30% 20%, rgba(15, 52, 96, 0.6) 0%, transparent 50%), ' +
-              'radial-gradient(ellipse at 70% 80%, rgba(233, 69, 96, 0.08) 0%, transparent 40%), ' +
-              'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #1a1a2e 100%)',
-          }}
-        />
+        <WallpaperLayer />
         {/* 顶部栏：设置右上角 */}
         <header className="h-12 sm:h-14 shrink-0 flex items-center justify-between px-4 z-50 relative bg-black/20 backdrop-blur-md border-b border-white/5">
           <span className="text-sm font-medium text-desktop-text">AI 助手</span>
@@ -201,17 +194,7 @@ export function Desktop() {
         if (cfg.contextMenu.visible) hideContextMenu();
       }}
     >
-      {/* Desktop wallpaper gradient */}
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          background:
-            'radial-gradient(ellipse at 30% 20%, rgba(15, 52, 96, 0.6) 0%, transparent 50%), ' +
-            'radial-gradient(ellipse at 70% 80%, rgba(233, 69, 96, 0.08) 0%, transparent 40%), ' +
-            'radial-gradient(ellipse at 50% 50%, rgba(22, 33, 62, 0.5) 0%, transparent 60%), ' +
-            'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #1a1a2e 100%)',
-        }}
-      />
+      <WallpaperLayer />
 
       {/* Status bar (top) */}
       <StatusBar />

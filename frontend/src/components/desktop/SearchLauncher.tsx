@@ -6,26 +6,20 @@ import { useMiniAppsStore } from '@/store/miniAppsStore';
 import { getAllApps } from '@/appRegistry';
 import { useAppRegistryRevision } from '@/hooks/useAppRegistry';
 import {
-  Search, FolderOpen, Folder, Terminal, Globe, MessageSquare, Brain, Code,
-  FileText, Mail, Calendar, Settings, Clock, Table, Zap,
-  Command, ArrowRight, Layout, FileSpreadsheet, Image, Bot, Play, Kanban, CreditCard, Shield, Hash, Puzzle, Sparkles,
+  Search, MessageSquare, Command, ArrowRight, Hash, Sparkles,
 } from 'lucide-react';
 import type { AppIdentifier } from '@shared/index';
 import { INTENT_MAX_LENGTH, normalizeIntent, shouldLeadWithIntent } from '@/utils/assistantIntent';
 import { handOffIntent } from '@/utils/handOffIntent';
+import { AppIcon } from '@/brand/AppIcon';
 
 const INTENT_ITEM_ID = 'assistant-intent';
 const INTENT_CATEGORY = '交办';
 
-const ICON_BY_NAME: Record<string, React.ElementType> = {
-  FolderOpen, Folder, Terminal, Globe, MessageSquare, Brain, Code,
-  FileText, Mail, Calendar, Settings, Clock, Table, Layout,
-  FileSpreadsheet, Image, Bot, Play, Kanban, CreditCard, Shield, Puzzle,
-};
-
 interface SearchItem {
   id: string;
   appId?: AppIdentifier;
+  iconName?: string;
   label: string;
   sublabel: string;
   icon: React.ElementType;
@@ -89,9 +83,10 @@ export function SearchLauncher() {
         return {
           id: app.id,
           appId: app.id as AppIdentifier,
+          iconName: app.icon,
           label: app.name,
           sublabel: app.availability === 'demo' ? `${app.description ?? ''} · 演示` : (app.description ?? ''),
-          icon: ICON_BY_NAME[app.icon as string] ?? FileText,
+          icon: MessageSquare,
           action: () => openApp(app.id),
           category,
           folderId,
@@ -231,11 +226,20 @@ export function SearchLauncher() {
                   }}
                   onMouseEnter={() => setSelectedIndex(i)}
                 >
-                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                    i === selectedIndex ? 'bg-desktop-highlight/20' : 'bg-white/5'
-                  }`}>
-                    <Icon size={16} className={i === selectedIndex ? 'text-desktop-highlight' : 'text-desktop-muted'} />
-                  </div>
+                  {item.appId ? (
+                    <AppIcon
+                      appId={String(item.appId)}
+                      iconName={item.iconName}
+                      size="sm"
+                      className="shrink-0"
+                    />
+                  ) : (
+                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                      i === selectedIndex ? 'bg-desktop-highlight/20' : 'bg-white/5'
+                    }`}>
+                      <Icon size={16} className={i === selectedIndex ? 'text-desktop-highlight' : 'text-desktop-muted'} />
+                    </div>
+                  )}
                   <div className="flex-1 min-w-0">
                     <div className="text-xs font-medium text-desktop-text/90 truncate">{item.label}</div>
                     <div className="text-[10px] text-desktop-muted/60 truncate">{item.sublabel}</div>

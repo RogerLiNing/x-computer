@@ -24,6 +24,7 @@ import { getUserId, getUserIdOrNull, setUserId } from '@/utils/userId';
 import { clearAllLocalData } from '@/utils/clearOnLogout';
 import { fetchAndApplyUserConfig, getCloudConfigSnapshot } from '@/utils/applyUserConfig';
 import { DISPLAY_TIMEZONE } from '@/constants/datetime';
+import { WALLPAPERS } from '@/brand/wallpapers';
 
 interface Props {
   windowId: string;
@@ -2424,12 +2425,16 @@ export function SettingsApp({ windowId, metadata }: Props) {
           <div className="space-y-6">
             <h3 className="text-sm font-medium text-desktop-text">{t('settings.general')}</h3>
             <SettingRow label={t('settings.theme')} description={t('settings.themeDescription')}>
-              <select className="bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-desktop-text outline-none">
-                <option>{t('settings.themeDark')}</option>
-                <option>{t('settings.themeLight')}</option>
-                <option>{t('settings.themeSystem')}</option>
+              <select
+                className="bg-white/5 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-desktop-text outline-none"
+                value="dark"
+                disabled
+                title={t('settings.themeSignalInkOnly')}
+              >
+                <option value="dark">{t('settings.themeDark')}</option>
               </select>
             </SettingRow>
+            <WallpaperPicker />
             <SettingRow label={t('settings.language')} description={t('settings.languageDescription')}>
               <LanguageSwitcher showLabel={false} />
             </SettingRow>
@@ -7795,6 +7800,55 @@ function AiTabContent({ currentRenderMode }: { currentRenderMode: RenderMode }) 
       </SettingRow>
       <MemoryRebuildIndexRow />
       <MessageDisplaySettings currentRenderMode={currentRenderMode} />
+    </div>
+  );
+}
+
+function WallpaperPicker() {
+  const { t, i18n } = useTranslation();
+  const wallpaperId = useConfigStore((s) => s.wallpaperId);
+  const setWallpaperId = useConfigStore((s) => s.setWallpaperId);
+  const isZh = i18n.language?.startsWith('zh');
+
+  return (
+    <div className="py-3 border-b border-white/5 space-y-3">
+      <div>
+        <div className="text-xs font-medium text-desktop-text">{t('settings.wallpaper')}</div>
+        <div className="text-[11px] text-desktop-muted mt-0.5">{t('settings.wallpaperDescription')}</div>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        {WALLPAPERS.map((paper) => {
+          const selected = paper.id === wallpaperId;
+          return (
+            <button
+              key={paper.id}
+              type="button"
+              onClick={() => setWallpaperId(paper.id)}
+              className={`text-left rounded-xl overflow-hidden border transition-all ${
+                selected
+                  ? 'border-desktop-highlight ring-1 ring-desktop-highlight/40'
+                  : 'border-white/10 hover:border-white/25'
+              }`}
+            >
+              <div
+                className="h-16 w-full"
+                style={{
+                  background: paper.preview,
+                  backgroundSize: paper.id === 'void-mesh' ? '10px 10px, auto' : undefined,
+                }}
+              />
+              <div className="px-2 py-1.5 bg-black/30">
+                <div className="text-[11px] font-medium text-desktop-text truncate">
+                  {isZh ? paper.nameZh : paper.nameEn}
+                </div>
+                <div className="text-[10px] text-desktop-muted truncate">
+                  {isZh ? paper.descriptionZh : paper.descriptionEn}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
