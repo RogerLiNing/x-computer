@@ -81,6 +81,13 @@ if ! command -v pm2 >/dev/null 2>&1; then
   npm install -g pm2
 fi
 
+if [[ -f docker/sandbox.Dockerfile ]] && command -v docker >/dev/null 2>&1; then
+  if ! docker image inspect x-computer-sandbox:latest >/dev/null 2>&1; then
+    echo ">>> 构建沙箱镜像 x-computer-sandbox:latest"
+    docker build -f docker/sandbox.Dockerfile -t x-computer-sandbox:latest .
+  fi
+fi
+
 APP_PORT="${PORT:-4100}"
 WF_PORT="${WORKFLOW_ENGINE_PORT:-4101}"
 
