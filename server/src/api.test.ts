@@ -60,7 +60,6 @@ describe('API', () => {
       expect(res.body).toEqual({ status: 'ok' });
       expect(res.body).not.toHaveProperty('tasks');
       expect(res.body).not.toHaveProperty('auditEntries');
-      expect(res.body).toHaveProperty('auditEntries');
     });
   });
 
