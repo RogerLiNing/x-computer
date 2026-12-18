@@ -1999,6 +1999,7 @@ export const api = {
           question: string;
           context?: string;
           options?: string[];
+          selectionMode?: 'single' | 'multiple';
           askedByBotName?: string;
           notifiedChannels: string[];
           createdAt: number;

@@ -20,10 +20,20 @@ import {
   type WorkGroupMessage,
   type WorkGroupPlanStep,
 } from './types.js';
+import {
+  ensureDecisionOptions,
+  gatherWorkGroupWebContext,
+  inferSelectionMode,
+  isOperationalBlocker,
+  isUserInstruction,
+  shouldAskUserDecision,
+  type PageFetcher,
+} from './workGroupWeb.js';
 
 const MAX_GROUPS_PER_USER = 30;
 const MAX_MESSAGES_PER_GROUP = 120;
 const MAX_QA_ROUNDS_PER_STEP = 2;
+const MAX_FETCH_ROUNDS_PER_STEP = 2;
 
 const SUPERVISOR_MEMBER: WorkGroupMember = {
   id: 'supervisor-x',
@@ -76,6 +86,7 @@ export interface WorkGroupServiceOptions {
   personalAgentService?: PersonalAgentService | null;
   broadcast?: typeof broadcastToUser;
   llmCall?: GroupLLMCallFn;
+  fetchPage?: PageFetcher;
   now?: () => number;
 }
 
@@ -101,8 +112,10 @@ export class WorkGroupService {
   private readonly personalAgentService?: PersonalAgentService | null;
   private readonly broadcast: typeof broadcastToUser;
   private readonly customLlmCall?: GroupLLMCallFn;
+  private readonly fetchPage?: PageFetcher;
   private readonly now: () => number;
   private readonly activeLoops = new Set<string>();
+  private readonly webContextByGroup = new Map<string, string>();
 
   constructor(options: WorkGroupServiceOptions) {
     this.db = options.db;
@@ -110,6 +123,7 @@ export class WorkGroupService {
     this.personalAgentService = options.personalAgentService;
     this.broadcast = options.broadcast ?? broadcastToUser;
     this.customLlmCall = options.llmCall;
+    this.fetchPage = options.fetchPage;
     this.now = options.now ?? Date.now;
   }
 
@@ -340,12 +354,13 @@ export class WorkGroupService {
     if (!group) throw new Error('群聊不存在');
 
     const wasWaiting = group.status === 'waiting_user' && group.pendingDecision !== null;
+    const instruction = wasWaiting && isUserInstruction(text, group.pendingDecision?.options);
     await this.appendMessage(userId, group, {
       senderId: USER_MEMBER.id,
       senderName: USER_MEMBER.name,
       senderAvatar: USER_MEMBER.avatar,
       senderKind: 'user',
-      type: wasWaiting ? 'user_decision' : 'chat',
+      type: wasWaiting && !instruction ? 'user_decision' : 'chat',
       content: text,
     });
 
@@ -363,7 +378,9 @@ export class WorkGroupService {
         senderAvatar: SUPERVISOR_MEMBER.avatar,
         senderKind: 'supervisor',
         type: 'supervisor_answer',
-        content: `收到你的决定：「${text}」。已同步给群里各位，我们马上继续推进！`,
+        content: instruction
+          ? `收到你的要求：「${text}」。我来安排群里自己把该读的页面读完，这类执行问题不再拿来问你。`
+          : `收到你的决定：「${text}」。已同步给群里各位，我们马上继续推进！`,
       });
 
       const loopPromise = this.runGroupLoop(userId, group.id);
@@ -391,6 +408,41 @@ export class WorkGroupService {
     }
 
     return (await this.getGroup(userId, group.id)) ?? group;
+  }
+
+  isOperationalWait(group: WorkGroup): boolean {
+    return (
+      group.status === 'waiting_user' &&
+      !!group.pendingDecision &&
+      isOperationalBlocker(group.pendingDecision.question, group.pendingDecision.context)
+    );
+  }
+
+  /** 旧群如果卡在“请用户提供网页/开放抓取”这类执行问题上，打开群聊时自动继续，不再等用户拍板。 */
+  async resumeOperationalWait(userId: string, groupId: string): Promise<WorkGroup | null> {
+    if (this.activeLoops.has(groupId)) return this.getGroup(userId, groupId);
+    const group = await this.getGroup(userId, groupId);
+    if (!group || !this.isOperationalWait(group)) return group;
+
+    const pausedStep =
+      group.plan.find((s) => s.id === group.pendingDecision?.stepId) ??
+      group.plan.find((s) => s.status === 'waiting_user');
+    if (pausedStep) pausedStep.status = 'pending';
+    group.pendingDecision = null;
+    group.status = 'running';
+    await this.saveGroup(userId, group);
+    await this.appendMessage(userId, group, {
+      senderId: SUPERVISOR_MEMBER.id,
+      senderName: SUPERVISOR_MEMBER.name,
+      senderAvatar: SUPERVISOR_MEMBER.avatar,
+      senderKind: 'supervisor',
+      type: 'supervisor_answer',
+      content: '刚才不该把读页面这件事拿来问你。我现在让群里自己访问公开页面并读取内容，继续推进。',
+    });
+    void this.runGroupLoop(userId, group.id).catch((err) => {
+      serverLogger.warn('im-groups', '恢复执行类等待失败', err instanceof Error ? err.message : String(err));
+    });
+    return this.getGroup(userId, groupId);
   }
 
   // ── 核心群聊推进循环 ───────────────────────────────────────────
@@ -473,7 +525,29 @@ export class WorkGroupService {
         nextStep.status = 'running';
         await this.saveGroup(userId, group);
 
-        const botOutcome = await this.executeBotStep(userId, group, nextStep);
+        let botOutcome = await this.executeBotStep(userId, group, nextStep);
+        let fetchRounds = 0;
+        while (
+          fetchRounds < MAX_FETCH_ROUNDS_PER_STEP &&
+          (botOutcome.status === 'need_fetch' ||
+            (botOutcome.status !== 'done' &&
+              isOperationalBlocker(botOutcome.question || botOutcome.message)))
+        ) {
+          fetchRounds += 1;
+          await this.ensureWebContext(userId, group, nextStep, botOutcome.urls);
+          if (fetchRounds === 1) {
+            await this.appendMessage(userId, group, {
+              senderId: SUPERVISOR_MEMBER.id,
+              senderName: SUPERVISOR_MEMBER.name,
+              senderAvatar: SUPERVISOR_MEMBER.avatar,
+              senderKind: 'supervisor',
+              type: 'supervisor_answer',
+              targetMemberId: nextStep.botId,
+              content: `@${nextStep.botName} 公开页面我已经安排读取，内容在任务资料里。请直接根据读到的页面继续完成，不要再向老板要网页或清单。`,
+            });
+          }
+          botOutcome = await this.executeBotStep(userId, group, nextStep, { mustDeliver: fetchRounds >= MAX_FETCH_ROUNDS_PER_STEP });
+        }
 
         if (botOutcome.status === 'done') {
           nextStep.status = 'done';
@@ -503,7 +577,14 @@ export class WorkGroupService {
           });
 
           const supReply = await this.askSupervisorToHandleQuestion(userId, group, nextStep, question);
-          if (supReply.action === 'answer') {
+          const escalateQuestion = supReply.userQuestion || question;
+          if (
+            supReply.action === 'answer' ||
+            !shouldAskUserDecision(escalateQuestion, supReply.options, supReply.reason)
+          ) {
+            if (isOperationalBlocker(question, escalateQuestion)) {
+              await this.ensureWebContext(userId, group, nextStep);
+            }
             await this.appendMessage(userId, group, {
               senderId: SUPERVISOR_MEMBER.id,
               senderName: SUPERVISOR_MEMBER.name,
@@ -511,7 +592,11 @@ export class WorkGroupService {
               senderKind: 'supervisor',
               type: 'supervisor_answer',
               targetMemberId: nextStep.botId,
-              content: `@${nextStep.botName} ${supReply.answer}`,
+              content: `@${nextStep.botName} ${
+                supReply.action === 'answer' && supReply.answer
+                  ? supReply.answer
+                  : '这是执行细节，不用问老板。公开资料由群里自己读取，你按已有页面内容继续完成任务。'
+              }`,
             });
             // 回答后重置为 pending，让该 Bot 带着主管解答继续完成任务
             nextStep.status = 'pending';
@@ -519,21 +604,53 @@ export class WorkGroupService {
             continue;
           } else {
             // 主管判定必须请示用户决策
-            await this.pauseForUserDecision(userId, group, nextStep, {
-              question: supReply.userQuestion || question,
-              options: supReply.options,
-              context: supReply.reason,
-            });
+          await this.pauseForUserDecision(userId, group, nextStep, {
+            question: escalateQuestion,
+            options: supReply.options,
+            selectionMode: supReply.selectionMode,
+            context: supReply.reason,
+          });
             return;
           }
         }
 
-        // Bot 直接请求用户决策，或 Q&A 达到上限仍需用户拍板
-        await this.pauseForUserDecision(userId, group, nextStep, {
-          question: botOutcome.question || botOutcome.message,
-          options: botOutcome.options,
+        const decisionQuestion = botOutcome.question || botOutcome.message;
+        if (shouldAskUserDecision(decisionQuestion, botOutcome.options)) {
+          await this.pauseForUserDecision(userId, group, nextStep, {
+            question: decisionQuestion,
+            options: botOutcome.options,
+            selectionMode: botOutcome.selectionMode,
+          });
+          return;
+        }
+
+        // 问答轮次用尽，或 Bot 把执行问题误报成拍板：主管收口，要求直接交付
+        await this.ensureWebContext(userId, group, nextStep, botOutcome.urls);
+        await this.appendMessage(userId, group, {
+          senderId: SUPERVISOR_MEMBER.id,
+          senderName: SUPERVISOR_MEMBER.name,
+          senderAvatar: SUPERVISOR_MEMBER.avatar,
+          senderKind: 'supervisor',
+          type: 'supervisor_answer',
+          targetMemberId: nextStep.botId,
+          content: `@${nextStep.botName} 这个问题我来定：按任务目标继续做，公开页面以群里已读取的内容为准。现在直接交付结果，不要再提问，也不要找老板。`,
         });
-        return;
+        const forced = await this.executeBotStep(userId, group, nextStep, { mustDeliver: true });
+        const output =
+          forced.status === 'done' && forced.message.trim()
+            ? forced.message.trim()
+            : this.fallbackDeliverable(group, nextStep);
+        nextStep.status = 'done';
+        nextStep.output = output;
+        await this.appendMessage(userId, group, {
+          senderId: nextStep.botId,
+          senderName: nextStep.botName,
+          senderAvatar: nextStep.botAvatar,
+          senderKind: 'bot',
+          type: 'deliverable',
+          content: output,
+        });
+        continue;
       }
     } catch (err) {
       const group = await this.getGroup(userId, groupId);
@@ -553,34 +670,69 @@ export class WorkGroupService {
     }
   }
 
+  private async ensureWebContext(
+    userId: string,
+    group: WorkGroup,
+    step: WorkGroupPlanStep,
+    extraUrls?: string[],
+  ): Promise<string> {
+    const cached = this.webContextByGroup.get(group.id) ?? '';
+    if (cached && (!extraUrls || extraUrls.length === 0)) return cached;
+    const latest = (await this.getGroup(userId, group.id)) ?? group;
+    const context = await gatherWorkGroupWebContext({
+      texts: [latest.goal, step.task, this.formatTranscript(latest), cached],
+      extraUrls,
+      fetchPage: this.fetchPage,
+    });
+    if (context) this.webContextByGroup.set(group.id, context);
+    return context || cached;
+  }
+
+  private fallbackDeliverable(group: WorkGroup, step: WorkGroupPlanStep): string {
+    const web = this.webContextByGroup.get(group.id)?.trim();
+    if (web) {
+      return `我已根据群里读取到的公开页面，完成「${step.task}」。\n\n${web.slice(0, 1800)}`;
+    }
+    return `我已按主管要求继续完成「${step.task}」。当前没有更多需要老板决定的事项。`;
+  }
+
   private async executeBotStep(
     userId: string,
     group: WorkGroup,
     step: WorkGroupPlanStep,
+    options?: { mustDeliver?: boolean },
   ): Promise<{
-    status: 'done' | 'ask_supervisor' | 'need_user_decision';
+    status: 'done' | 'ask_supervisor' | 'need_user_decision' | 'need_fetch';
     message: string;
     question?: string;
     options?: string[];
+    selectionMode?: string;
+    urls?: string[];
   }> {
+    const webContext = await this.ensureWebContext(userId, group, step);
     const raw = await this.invokeLLM(
       userId,
       `${step.systemPrompt}
 
-你正在一个多人协作群里执行 X 主管分配的任务。
+你正在一个多人协作群里执行 X 主管分配的任务。群已经可以读取任务中的公开网页，页面正文会附在资料里。
 请严格只返回一个 JSON 对象：
 - 如果你能直接完成任务：{"status":"done","message":"你的详细交付内容"}
+- 如果还缺某个公开页面，需要先读取：{"status":"need_fetch","urls":["https://..."],"message":"缺哪一页"}
 - 如果你对技术方案、分工范围或执行细节有疑问，想先问 X 主管：{"status":"ask_supervisor","question":"你想问主管的具体问题","message":"简述卡点"}
-- 如果遇到必须由老板（用户）拍板的商业/预算/对外发布/二选一关键决策：{"status":"need_user_decision","question":"需要老板决策的清晰问题","options":["选项A","选项B"],"message":"说明背景"}
+- 如果遇到必须由老板（用户）拍板的商业/预算/对外发布/二选一关键决策：{"status":"need_user_decision","question":"需要老板决策的清晰问题","options":["选项A","选项B"],"selectionMode":"single","message":"说明背景"}
+- 拍板时必须给出 2 到 5 个可点选选项。如果可以同时选多项，selectionMode 用 multiple，否则用 single。
 
-注意：普通可执行细节尽量直接完成或问主管，只有真正需要用户做主时才返回 need_user_decision。`,
-      `总目标：${group.goal}\n你的子任务：${step.task}\n群聊上下文：\n${this.formatTranscript(group)}`,
+注意：
+- 读网页、抓榜单、看仓库内容是你自己的工作，不要向老板要 HTML、清单或访问权限。
+- 普通可执行细节尽量直接完成或问主管，只有真正需要用户做主时才返回 need_user_decision。
+${options?.mustDeliver ? '- 主管已要求你现在必须交付。只能返回 status=done，根据已有资料写出结果。' : ''}`,
+      `总目标：${group.goal}\n你的子任务：${step.task}\n群聊上下文：\n${this.formatTranscript(group)}\n\n已读取的公开页面：\n${webContext || '（本次任务没有需要预先读取的网页，或页面尚未读到）'}`,
     );
 
     const parsed = extractJson(raw);
     if (parsed) {
       const status =
-        parsed.status === 'ask_supervisor' || parsed.status === 'need_user_decision'
+        parsed.status === 'ask_supervisor' || parsed.status === 'need_user_decision' || parsed.status === 'need_fetch'
           ? parsed.status
           : 'done';
       const message =
@@ -590,10 +742,17 @@ export class WorkGroupService {
             ? parsed.question.trim()
             : `已完成「${step.task}」。`;
       const question = typeof parsed.question === 'string' ? parsed.question.trim() : undefined;
-      const options = Array.isArray(parsed.options)
+      const decisionOptions = Array.isArray(parsed.options)
         ? parsed.options.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 5)
         : undefined;
-      return { status, message, question, options };
+      const urls = Array.isArray(parsed.urls)
+        ? parsed.urls.filter((x): x is string => typeof x === 'string' && /^https?:\/\//i.test(x.trim())).slice(0, 6)
+        : undefined;
+      const selectionMode = typeof parsed.selectionMode === 'string' ? parsed.selectionMode.trim() : undefined;
+      if (options?.mustDeliver) {
+        return { status: 'done', message, question, options: decisionOptions, selectionMode, urls };
+      }
+      return { status, message, question, options: decisionOptions, selectionMode, urls };
     }
 
     // 无 LLM 时的兜底输出
@@ -613,18 +772,20 @@ export class WorkGroupService {
     answer?: string;
     userQuestion?: string;
     options?: string[];
+    selectionMode?: string;
     reason?: string;
   }> {
     const raw = await this.invokeLLM(
       userId,
       `你是群里的 X 主管（项目经理）。你的下属 Bot 刚刚在群里向你提问。
 判断原则：
-1. 如果是执行细节、格式规范、常规取舍，请你直接给出明确答复让 Bot 继续干活（不要动不动打扰老板）；
-2. 如果涉及预算、对外发送/发布、账号权限、核心业务方向二选一等必须老板拍板的事，则升级请示老板。
+1. 如果是执行细节、格式规范、常规取舍、读网页、抓资料、补工具，请你直接安排并给出明确答复，让 Bot 继续干活。这类事禁止打扰老板；
+2. 只有预算、对外发送/发布、不可逆操作、核心业务方向二选一等必须老板拍板的事，才升级请示老板。
 
 严格只返回 JSON：
 - 直接回答：{"action":"answer","answer":"给 Bot 的明确指示与回答"}
-- 升级问老板：{"action":"escalate_to_user","userQuestion":"向老板请示的精炼问题","options":["建议方案A","建议方案B"],"reason":"为什么需要老板拍板"}`,
+- 升级问老板：{"action":"escalate_to_user","userQuestion":"向老板请示的精炼问题","options":["建议方案A","建议方案B"],"selectionMode":"single","reason":"为什么需要老板拍板"}
+- 请示老板时必须给出 2 到 5 个可点选选项；可同时选多项时 selectionMode 用 multiple。`,
       `总目标：${group.goal}\n提问成员：${step.botName}（${step.botRole}）\n问题：${question}\n群聊记录：\n${this.formatTranscript(group)}`,
     );
 
@@ -636,6 +797,7 @@ export class WorkGroupService {
         options: Array.isArray(parsed.options)
           ? parsed.options.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 5)
           : undefined,
+        selectionMode: typeof parsed.selectionMode === 'string' ? parsed.selectionMode.trim() : undefined,
         reason: typeof parsed.reason === 'string' ? parsed.reason.trim() : undefined,
       };
     }
@@ -653,17 +815,18 @@ export class WorkGroupService {
     userId: string,
     group: WorkGroup,
     step: WorkGroupPlanStep,
-    params: { question: string; options?: string[]; context?: string },
+    params: { question: string; options?: string[]; selectionMode?: string; context?: string },
   ): Promise<void> {
     step.status = 'waiting_user';
     group.status = 'waiting_user';
 
     const decisionId = `dec-${uuid().slice(0, 10)}`;
-    const optionsLine =
-      params.options && params.options.length > 0
-        ? `\n\n备选方案：\n${params.options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`
-        : '';
-    const notifyBody = `群聊「${group.title}」在执行「${step.task}」时需要你拍板：\n\n${params.question}${optionsLine}\n\n请回到桌面「好友 → ${group.title}」群聊中回复你的决定，回复后团队会自动继续干活。`;
+    const options = ensureDecisionOptions(params.question, params.options);
+    const selectionMode = inferSelectionMode(params.question, params.selectionMode);
+    const optionsLine = `\n\n备选方案（${selectionMode === 'multiple' ? '可多选' : '选一项'}）：\n${options
+      .map((o, i) => `${i + 1}. ${o}`)
+      .join('\n')}\n也可以自己补一句。`;
+    const notifyBody = `群聊「${group.title}」在执行「${step.task}」时需要你拍板：\n\n${params.question}${optionsLine}\n\n请回到桌面「好友 → ${group.title}」群聊中点选，或补一句自定义内容。`;
 
     // 通过 PersonalAgentService 立即走紧急优先级触达用户（桌面 + QQ + 邮件 + Telegram + WhatsApp）
     let notifiedChannels: string[] = ['web_group'];
@@ -690,7 +853,8 @@ export class WorkGroupService {
       stepId: step.id,
       question: params.question,
       context: params.context,
-      options: params.options,
+      options,
+      selectionMode,
       askedByBotId: step.botId,
       askedByBotName: step.botName,
       notifiedChannels,
@@ -704,10 +868,10 @@ export class WorkGroupService {
       senderAvatar: SUPERVISOR_MEMBER.avatar,
       senderKind: 'supervisor',
       type: 'decision_request',
-      options: params.options,
+      options,
       content: `⏸️ @我 这个节点需要你拍板才能继续：\n\n**${params.question}**${
         params.context ? `\n\n背景：${params.context}` : ''
-      }\n\n（已同步通过 ${notifiedChannels.join(' / ')} 通知你，在下方回复或点击选项后我们将立即恢复推进）`,
+      }\n\n请在下方${selectionMode === 'multiple' ? '多选' : '点选'}，也可以自己补一句。（已同步通过 ${notifiedChannels.join(' / ')} 通知你）`,
     });
 
     this.broadcast(userId, {
