@@ -579,6 +579,62 @@ describe('API', () => {
     });
   });
 
+  describe('GET /api/fs/download Range', () => {
+    it('返回 Accept-Ranges 并支持字节续传', async () => {
+      await anonAgent.post('/api/fs/write').send({ path: '/range-demo.txt', content: 'ABCDEFGHIJ' });
+      const full = await anonAgent.get('/api/fs/download').query({ path: '/range-demo.txt' });
+      expect(full.status).toBe(200);
+      expect(full.headers['accept-ranges']).toBe('bytes');
+      expect(full.text).toBe('ABCDEFGHIJ');
+
+      const partial = await anonAgent
+        .get('/api/fs/download')
+        .query({ path: '/range-demo.txt' })
+        .set('Range', 'bytes=3-6');
+      expect(partial.status).toBe(206);
+      expect(partial.headers['content-range']).toMatch(/bytes 3-6\/10/);
+      expect(partial.text).toBe('DEFG');
+    });
+  });
+
+  describe('POST /api/fs/archive', () => {
+    it('打包多个文件后可用 Range 下载 zip', async () => {
+      await anonAgent.post('/api/fs/write').send({ path: '/pack-a.txt', content: 'aaa' });
+      await anonAgent.post('/api/fs/write').send({ path: '/pack-b.txt', content: 'bbb' });
+      const created = await anonAgent
+        .post('/api/fs/archive')
+        .send({ paths: ['/pack-a.txt', '/pack-b.txt'], fileName: 'demo' });
+      expect(created.status).toBe(200);
+      expect(created.body.id).toBeTruthy();
+      expect(created.body.fileName).toBe('demo.zip');
+      expect(created.body.entryCount).toBe(2);
+
+      const dl = await anonAgent.get(`/api/fs/archive/${created.body.id}`);
+      expect(dl.status).toBe(200);
+      expect(dl.headers['content-type']).toMatch(/zip/);
+      expect(dl.headers['accept-ranges']).toBe('bytes');
+      expect(Number(dl.headers['content-length'])).toBe(created.body.size);
+
+      const ranged = await anonAgent
+        .get(`/api/fs/archive/${created.body.id}`)
+        .set('Range', 'bytes=0-3')
+        .buffer(true)
+        .parse((res, cb) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+          res.on('end', () => cb(null, Buffer.concat(chunks)));
+        });
+      expect(ranged.status).toBe(206);
+      expect(ranged.headers['content-range']).toMatch(/^bytes 0-3\//);
+      expect(Buffer.isBuffer(ranged.body) ? ranged.body.length : 0).toBe(4);
+    });
+
+    it('空 paths 返回 400', async () => {
+      const res = await anonAgent.post('/api/fs/archive').send({ paths: [] });
+      expect(res.status).toBe(400);
+    });
+  });
+
   describe('GET /api/fs/stat', () => {
     it('缺少 path 返回 400', async () => {
       const res = await anonAgent.get('/api/fs/stat');

@@ -1,7 +1,8 @@
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
-import {constants} from 'node:fs';
+import {constants, createReadStream} from 'node:fs';
+import type {Readable} from 'node:stream';
 import type { SubscriptionService } from '../subscription/SubscriptionService.js';
 
 /**
@@ -316,6 +317,32 @@ export class SandboxFS {
       modified: s.mtime.toISOString(),
       isDirectory: s.isDirectory(),
     };
+  }
+
+  /**
+   * 打开只读文件流，供下载 Range / 打包读取。
+   * end 为 inclusive（与 Node createReadStream 一致）。
+   */
+  async openReadStream(
+    filePath: string,
+    options?: { start?: number; end?: number },
+  ): Promise<{ stream: Readable; size: number; modified: string }> {
+    const resolved = await this.resolve(filePath);
+    const s = await fs.stat(resolved);
+    if (!s.isFile()) throw new Error('不是可下载的普通文件');
+    const start = options?.start ?? 0;
+    const end = options?.end ?? Math.max(0, s.size - 1);
+    if (s.size === 0) {
+      const { Readable } = await import('node:stream');
+      return {
+        stream: Readable.from([]),
+        size: 0,
+        modified: s.mtime.toISOString(),
+      };
+    }
+    if (start < 0 || end < start || start >= s.size) throw new Error('无效的字节范围');
+    const stream = createReadStream(resolved, { start, end: Math.min(end, s.size - 1) });
+    return { stream, size: s.size, modified: s.mtime.toISOString() };
   }
 
   async exists(filePath: string): Promise<boolean> {

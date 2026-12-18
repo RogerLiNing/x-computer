@@ -1169,27 +1169,54 @@ export const api = {
   renameFile: (oldPath: string, newPath: string) =>
     request('/fs/rename', { method: 'POST', body: JSON.stringify({ oldPath, newPath }) }),
 
-  /** 下载文件：触发浏览器下载（带 X-User-Id 以使用当前用户沙箱，避免找不到文件） */
-  downloadFile: async (path: string, fileName?: string) => {
+  /** 下载文件：支持 Range 断点续传（带 X-User-Id） */
+  downloadFile: async (
+    path: string,
+    fileName?: string,
+    options?: { signal?: AbortSignal; onProgress?: (p: { received: number; total: number | null; percent: number | null }) => void },
+  ) => {
+    const { resumableDownload } = await import('./resumableDownload');
     const url = `/api/fs/download?path=${encodeURIComponent(path)}`;
-    const res = await fetch(url, { headers: { 'X-User-Id': getUserId() } });
-    if (!res.ok) {
-      const text = await res.text();
-      let msg = text || `HTTP ${res.status}`;
-      try {
-        const j = JSON.parse(text) as { error?: string };
-        if (j && typeof j.error === 'string') msg = j.error;
-      } catch (_) {}
-      throw new Error(msg);
-    }
-    const blob = await res.blob();
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = fileName || path.split('/').pop() || 'download';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(link.href);
+    const name = fileName || path.split('/').pop() || 'download';
+    await resumableDownload({
+      url,
+      fileName: name,
+      key: `file:${path}`,
+      headers: { 'X-User-Id': getUserId() },
+      signal: options?.signal,
+      onProgress: options?.onProgress,
+    });
+  },
+
+  /** 将多选路径打成 zip，返回可 Range 下载的归档信息 */
+  createArchive: (paths: string[], fileName?: string) =>
+    request<{
+      id: string;
+      fileName: string;
+      size: number;
+      entryCount: number;
+      expiresAt: string;
+      downloadPath: string;
+    }>('/fs/archive', {
+      method: 'POST',
+      body: JSON.stringify({ paths, fileName }),
+    }),
+
+  /** 下载已打包的 zip（断点续传） */
+  downloadArchive: async (
+    id: string,
+    fileName: string,
+    options?: { signal?: AbortSignal; onProgress?: (p: { received: number; total: number | null; percent: number | null }) => void },
+  ) => {
+    const { resumableDownload } = await import('./resumableDownload');
+    await resumableDownload({
+      url: `/api/fs/archive/${encodeURIComponent(id)}`,
+      fileName,
+      key: `archive:${id}`,
+      headers: { 'X-User-Id': getUserId() },
+      signal: options?.signal,
+      onProgress: options?.onProgress,
+    });
   },
 
   /** 上传文件到沙箱：FormData，字段名 file，可选 path（目标路径）。带 X-User-Id 以使用当前用户沙箱。 */

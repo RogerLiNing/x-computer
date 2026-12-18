@@ -160,6 +160,15 @@ export class SpaceAwareFS extends SandboxFS {
     return target.fs.stat(target.path);
   }
 
+  override async openReadStream(
+    filePath: string,
+    options?: { start?: number; end?: number },
+  ): Promise<{ stream: import('node:stream').Readable; size: number; modified: string }> {
+    const target = await this.readable(filePath);
+    if (target === 'mount') throw new Error(`${SPACE_MOUNT_DIR}是文件夹，不能当文件下载`);
+    return target.fs.openReadStream(target.path, options);
+  }
+
   override async exists(filePath: string): Promise<boolean> {
     try {
       const target = await this.readable(filePath);

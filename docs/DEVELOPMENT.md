@@ -356,7 +356,10 @@ x-computer/
 | POST | /api/fs/write-office | Body: `{ path, type: 'docx'|'xlsx', content }`。docx 为 `{ text, title? }`，xlsx 为 `{ sheets: [{ name, rows }] }` |
 | POST | /api/fs/write | Body: `{ path, content }` |
 | POST | /api/fs/write-binary | Body: `{ path, contentBase64 }`，写入二进制到沙箱（如图片） |
-| POST | /api/fs/upload | 上传文件：multipart/form-data，字段名 `file`，可选 `path`（目标路径，默认使用文件名）。返回 `{ success, path, fileName, size }` |
+| POST | /api/fs/upload | 上传文件：multipart/form-data，字段名 `file`，可选 `path`（目标路径，默认使用文件名）。返回 `{ success, path, fileName, size }`。前端可多选/拖拽批量上传 |
+| GET / HEAD | /api/fs/download?path=... | 单文件下载。响应含 `Accept-Ranges: bytes`；带 `Range` 时返回 206 + `Content-Range`，支持断点续传 |
+| POST | /api/fs/archive | Body: `{ paths: string[], fileName? }`。将多选文件/文件夹打成 zip，返回 `{ id, fileName, size, entryCount, expiresAt, downloadPath }`（约 1 小时有效） |
+| GET / HEAD | /api/fs/archive/:id | 下载已打包 zip，同样支持 Range 断点续传 |
 | POST | /api/fs/mkdir | Body: `{ path }` |
 | POST | /api/fs/delete | Body: `{ path }` |
 | POST | /api/fs/rename | Body: `{ oldPath, newPath }` |
