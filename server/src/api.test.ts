@@ -61,6 +61,35 @@ describe('API', () => {
       expect(res.body).not.toHaveProperty('tasks');
       expect(res.body).not.toHaveProperty('auditEntries');
     });
+
+    it('放行与请求 Host 相同的前端 Origin', async () => {
+      const res = await request(app)
+        .get('/api/health')
+        .set('Host', 'x-computer.itoolcloud.cn')
+        .set('Origin', 'https://x-computer.itoolcloud.cn');
+      expect(res.status).toBe(200);
+      expect(res.headers['access-control-allow-origin']).toBe('https://x-computer.itoolcloud.cn');
+    });
+
+    it('拒绝其他站点的 Origin', async () => {
+      const res = await request(app)
+        .get('/api/health')
+        .set('Host', 'x-computer.itoolcloud.cn')
+        .set('Origin', 'https://evil.example');
+      expect(res.status).toBe(200);
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+
+    it('预检请求放行同 Host 的 Origin 并允许凭证', async () => {
+      const res = await request(app)
+        .options('/api/health')
+        .set('Host', 'x-computer.itoolcloud.cn')
+        .set('Origin', 'https://x-computer.itoolcloud.cn')
+        .set('Access-Control-Request-Method', 'GET');
+      expect(res.status).toBe(204);
+      expect(res.headers['access-control-allow-origin']).toBe('https://x-computer.itoolcloud.cn');
+      expect(res.headers['access-control-allow-credentials']).toBe('true');
+    });
   });
 
   describe('GET /api/subscriptions/plans', () => {

@@ -404,6 +404,7 @@ export const api = {
           eventReports: boolean;
           idleCare: boolean;
           idleHoursThreshold: number;
+          initiative: boolean;
         };
         budget: {
           maxOutreachPerDay: number;
@@ -425,6 +426,9 @@ export const api = {
         lastMorningBriefingDate?: string | null;
         lastEveningReviewDate?: string | null;
         lastIdleCareAt?: number | null;
+        lastInitiativeCheckAt?: number | null;
+        lastUserMessage?: string | null;
+        deliveredOpportunityKeys?: string[];
         dedicatedSessionId?: string | null;
         followUps: Array<{
           id: string;
@@ -440,7 +444,7 @@ export const api = {
         }>;
         outreachHistory: Array<{
           id: string;
-          kind: 'follow_up' | 'morning_briefing' | 'evening_review' | 'event_report' | 'idle_care';
+          kind: 'follow_up' | 'morning_briefing' | 'evening_review' | 'event_report' | 'idle_care' | 'initiative';
           priority: 'low' | 'normal' | 'urgent';
           title: string;
           content: string;
@@ -499,8 +503,8 @@ export const api = {
       body: JSON.stringify({ feedback, ...options }),
     }),
 
-  personalAgentTrigger: (kind: 'morning_briefing' | 'evening_review' | 'follow_up' | 'idle_care') =>
-    request<{ ok: boolean; record: unknown }>('/personal-agent/trigger', {
+  personalAgentTrigger: (kind: 'morning_briefing' | 'evening_review' | 'follow_up' | 'idle_care' | 'initiative') =>
+    request<{ ok: boolean; record: { id: string; title: string; content: string } | null }>('/personal-agent/trigger', {
       method: 'POST',
       body: JSON.stringify({ kind }),
     }),

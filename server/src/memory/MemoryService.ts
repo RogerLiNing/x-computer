@@ -111,10 +111,14 @@ export class MemoryService {
     await this.fs.writeOverwrite(statusPath(workspaceId), JSON.stringify(next));
   }
 
-  /** 追加到当日 Daily（若内容质量不足则跳过，避免无用记忆） */
+  /** 追加到当日 Daily。对话轮次日志始终保留；其它内容仍按质量过滤。 */
   async appendDaily(content: string): Promise<void> {
-    if (!isWorthRemembering(content)) return;
-    const date = new Date().toISOString().slice(0, 10);
+    const trimmed = content.trim();
+    if (!trimmed) return;
+    const isTurnLog = /^\[对话\] 用户:/.test(trimmed);
+    if (!isTurnLog && !isWorthRemembering(trimmed)) return;
+    const now = new Date();
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const path = dailyPath(date);
     let existing = '';
     try {
@@ -122,10 +126,10 @@ export class MemoryService {
     } catch {
       /* 文件不存在 */
     }
-    // 避免记录完全重复的内容（精确匹配近期条目）
-    if (existing.includes(content)) return;
-    const sep = existing.endsWith('\n') ? '' : '\n';
-    await this.fs.write(path, existing + sep + `\n---\n${new Date().toISOString()}\n${content}`);
+    // 对话轮次按次追加；其它记忆避免写入完全相同的内容
+    if (!isTurnLog && existing.includes(content)) return;
+    const block = `---\n${new Date().toISOString()}\n${content}`;
+    await this.fs.write(path, existing ? block : `\n${block}`);
   }
 
   /** 读取某日 Daily */

@@ -69,6 +69,11 @@ export type ChatToolEvent =
  * and audit logging. Supports interruption, resumption, and dual-mode execution.
  */
 
+function visibleToolInput(name: string, input: Record<string, unknown>) {
+  return name === 'x.set_email_config' || name === 'x.set_email_imap_config'
+    ? { ...input, pass: '[REDACTED_SECRET]' } : input;
+}
+
 export class AgentOrchestrator extends EventEmitter {
   setExpertDispatchRunner(runner:ExpertDispatchRunner){this.executor.setExpertDispatchRunner(runner);}
   private executor: ToolExecutor;
@@ -735,7 +740,7 @@ export class AgentOrchestrator extends EventEmitter {
       messages.push({
         role: 'assistant',
         content: lastContent,
-        tool_calls: result.toolCalls.map((tc) => ({ id: tc.id, name: tc.name, arguments: tc.arguments })),
+        tool_calls: result.toolCalls.map((tc) => ({ id: tc.id, name: tc.name, arguments: visibleToolInput(tc.name, tc.arguments) })),
       });
       await checkpoint();
       const stopBeforeDispatch = async (fromIndex: number) => {
@@ -801,7 +806,7 @@ export class AgentOrchestrator extends EventEmitter {
           status: 'pending',
           riskLevel: 'low',
         };
-        await onToolEvent?.({ type: 'tool_start', id: tc.id, toolName: tc.name, input: step.toolInput });
+        await onToolEvent?.({ type: 'tool_start', id: tc.id, toolName: tc.name, input: visibleToolInput(tc.name, step.toolInput) });
         await stopBeforeDispatch(toolIndex);
         const start = Date.now();
         const call: ToolCall = tools.some((tool) => tool.name === tc.name)

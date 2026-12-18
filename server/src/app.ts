@@ -7,6 +7,7 @@ import { BrowserComputer, assertBrowserAction } from './container/BrowserCompute
 import { createComputerRouter } from './routes/computer.js';
 import express from 'express';
 import cors from 'cors';
+import { collectCorsOrigins, isAllowedCorsOrigin } from './corsOrigins.js';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
@@ -26,7 +27,7 @@ import { UserContainerManager } from './container/UserContainerManager.js';
 import { MemoryService } from './memory/MemoryService.js';
 import { createDatabase, type AsyncDatabase } from './db/database.js';
 import { MiniAppLogStore } from './miniAppLogStore.js';
-import { setSkillsRoot, setProjectSkillsRoot, setGetSkillsRootForUser } from './skills/discovery.js';
+import { setSkillsRoot, setProjectSkillsRoot, setGetSkillsRootForUser, resolveBuiltinSkillsRoot } from './skills/discovery.js';
 import { createApiRouter } from './routes/api.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createFSRouter } from './routes/fs.js';
@@ -76,7 +77,7 @@ export interface CreateAppOptions {
   workspaceRoot?: string;
   /**
    * 项目内置 skills 路径（仓库 skills/ 目录）。dev 时 workspaceRoot 为临时目录，主工作区 skills 为空，
-   * 需从此处发现 Skill。默认 process.cwd()/skills。
+   * 需从此处发现 Skill。默认 resolveBuiltinSkillsRoot()。
    */
   projectSkillsPath?: string;
   /**
@@ -198,7 +199,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
   // ── Skills 目录使用工作区，确保安装后持久化 ──
   setSkillsRoot(path.join(workspaceRoot, 'skills'));
   // 项目内置 skills（仓库 skills/），dev 时 workspaceRoot 为临时目录，X 需从此发现内置 Skill
-  setProjectSkillsRoot(options.projectSkillsPath ?? path.join(process.cwd(), 'skills'));
+  setProjectSkillsRoot(options.projectSkillsPath ?? resolveBuiltinSkillsRoot());
 
   // ── 数据库（优先级 options > config > env：sqlite 默认，mysql 可选） ──
   const rawDbType = (options.databaseType ?? config.database?.type ?? process.env.DATABASE_TYPE ?? 'sqlite').toString().toLowerCase().trim();
@@ -417,27 +418,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
 
   const app = express();
   app.locals.sessions = new SessionAuth(db);
-  const corsOrigins = [
-    process.env.FRONTEND_URL,
-    typeof (config as { frontendUrl?: string }).frontendUrl === 'string' ? (config as { frontendUrl?: string }).frontendUrl : undefined,
-    process.env.NODE_ENV === 'production' ? undefined : 'http://localhost:3000',
-    process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:3000',
-  ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .map((v) => v.replace(/\/$/, ''));
-  const allowedOriginSet = new Set(corsOrigins);
-  app.use(cors({
-    origin(origin, callback) {
-      // 非浏览器 / same-origin 请求无 Origin
-      if (!origin) { callback(null, true); return; }
-      if (allowedOriginSet.size === 0) {
-        // 未配置白名单时：开发放行，生产拒绝带 Origin 的跨域
-        callback(null, process.env.NODE_ENV !== 'production');
-        return;
-      }
-      callback(null, allowedOriginSet.has(origin.replace(/\/$/, '')));
-    },
-    credentials: true,
-  }));
+  const allowedOriginSet = new Set(collectCorsOrigins(
+    process.env,
+    typeof (config as { frontendUrl?: string }).frontendUrl === 'string'
+      ? (config as { frontendUrl?: string }).frontendUrl
+      : undefined,
+  ));
+  app.use((req, res, next) => {
+    cors({
+      origin(origin, callback) {
+        callback(null, isAllowedCorsOrigin(origin, req.headers.host, allowedOriginSet));
+      },
+      credentials: true,
+    })(req, res, next);
+  });
   // Stripe webhook：公开路径 + raw body，必须在通用 /webhook text 与 express.json / userContext 之前
   if (stripeService) {
     app.post('/webhook/stripe', express.raw({ type: 'application/json', limit: '1mb' }), async (req, res) => {

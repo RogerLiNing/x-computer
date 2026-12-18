@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           PATHS=()
-          for path in server shared frontend workflow-engine node-agent packages scripts docs docker package.json package-lock.json .nvmrc .gitignore README.md; do
+          for path in server shared frontend workflow-engine node-agent packages scripts docs docker skills package.json package-lock.json .nvmrc .gitignore README.md; do
             if [[ -e "$path" ]]; then
               PATHS+=("$path")
             fi

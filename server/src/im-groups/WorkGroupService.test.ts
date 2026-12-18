@@ -319,3 +319,31 @@ describe('WorkGroupService supervisor orchestration', () => {
     expect(paused.pendingDecision?.selectionMode).toBe('single');
   });
 });
+
+it('reopens unresolved work, handles conversation, and retries a failed delivery', async () => {
+  let offline = false;
+  const llmCall = vi.fn(async ({ systemPrompt }: { systemPrompt: string }) => {
+    if (offline) return null;
+    if (systemPrompt.includes('用户反馈未解决')) return '{"action":"reply","message":"见群内交付"}';
+    if (systemPrompt.includes('多人协作群')) return '{"status":"done","message":"实际结果"}';
+    return '总结';
+  });
+  const service = new WorkGroupService({ db: createFakeDb().db, broadcast: vi.fn(), llmCall });
+  const group = await service.createGroup('u1', { goal: '输出计划', awaitSettlement: true });
+  const reply = (text: string) => service.postUserReply('u1', group.id, text, { awaitSettlement: true });
+  for (const text of ['所以，我什么都没看到啊', '问题还没解决啊']) {
+    const result = await reply(text);
+    expect(result.plan[0].task).toContain(text);
+    expect(result.messages.at(-2)?.type).toBe('deliverable');
+    expect(result.status).toBe('completed');
+  }
+  expect((await reply('结果在哪里？')).messages.at(-1)?.content).toBe('见群内交付');
+  llmCall.mockClear();
+  await reply('谢谢！');
+  expect(llmCall).not.toHaveBeenCalled();
+  offline = true;
+  expect((await reply('请补一份表格')).messages.at(-1)?.content).toContain('尚未派发');
+  expect((await reply('重试')).status).toBe('failed');
+  offline = false;
+  expect((await reply('继续')).status).toBe('completed');
+});

@@ -65,6 +65,10 @@ async function completeTextArtifact(params: { content: string; request: string; 
  * 内容质量预检：跳过太短、纯确认/寒暄的消息，避免无意义记忆浪费 LLM 调用。
  * 与 MemoryService.isWorthRemembering 互补：这里用于决定是否触发 runConsiderCapture。
  */
+function shouldLogDailyTurn(userMsg: string, assistantReply: string): boolean {
+  return Boolean(userMsg.trim() && (assistantReply ?? '').trim());
+}
+
 function shouldConsiderForMemory(userMsg: string, assistantReply: string): boolean {
   const um = userMsg.trim();
   const ar = (assistantReply ?? '').trim();
@@ -525,20 +529,25 @@ export function createChatRouter(
       });
       serverLogger.info('chat', `聊天完成 [${llmConfig.providerId}/${llmConfig.modelId}] 回复长度=${content.length}`);
       const lastUser = [...chatMessages].reverse().find((m) => m.role === 'user');
-      if (shouldConsiderForMemory(lastUser?.content ?? '', content)) {
+      if (shouldLogDailyTurn(lastUser?.content ?? '', content)) {
         const uid = userId;
         setImmediate(() => {
           (async () => {
             const memSvc = (await getMemoryServiceForUser(uid)) ?? defaultMemoryService;
 
-            // 每次聊天都简单记录到每日记忆（OpenClaw 风格），确保每日文件被创建
+            // 每次完成的对话都写入当日日志，寒暄也保留，便于之后回看与召回
             const userMsgPreview = lastUser!.content.trim().slice(0, 100);
             const assistantPreview = content.trim().slice(0, 200);
             const dailyLogEntry = `[对话] 用户: ${userMsgPreview}... | 助手: ${assistantPreview}...`;
-            await memSvc.appendDaily(dailyLogEntry);
-            serverLogger.info('memory', '每日记忆已记录', `userId=${uid}`);
+            const dailyWrite = memSvc.appendDaily(dailyLogEntry).then(() => {
+              serverLogger.info('memory', '每日记忆已记录', `userId=${uid}`);
+            });
 
-            await runConsiderCapture({
+            if (!shouldConsiderForMemory(lastUser!.content, content)) {
+              await dailyWrite;
+              return;
+            }
+            await Promise.all([dailyWrite, runConsiderCapture({
               userMessage: lastUser!.content.trim(),
               assistantReply: content.trim(),
               providerId: llmConfig.providerId,
@@ -551,7 +560,7 @@ export function createChatRouter(
               vectorApiKey: vectorConfig?.apiKey,
               memoryService: memSvc,
               workspaceId: uid,
-            });
+            })]);
             await runLearnPromptExtract({
               userMessage: lastUser!.content.trim(),
               assistantReply: content.trim(),
@@ -728,7 +737,7 @@ export function createChatRouter(
       }
 
       const lastUser = [...chatMessages].reverse().find((m) => m.role === 'user');
-      if (shouldConsiderForMemory(lastUser?.content ?? '', result.content ?? '')) {
+      if (shouldLogDailyTurn(lastUser?.content ?? '', result.content ?? '')) {
         const uid = userId;
         setImmediate(() => {
           (async () => {
@@ -736,9 +745,14 @@ export function createChatRouter(
             const userMsgPreview = lastUser!.content.trim().slice(0, 100);
             const assistantPreview = result.content.trim().slice(0, 200);
             const dailyLogEntry = `[对话] 用户: ${userMsgPreview}... | 助手: ${assistantPreview}...`;
-            await memSvc.appendDaily(dailyLogEntry);
-            serverLogger.info('memory', '每日记忆已记录（with-tools）', `userId=${uid}`);
-            await runConsiderCapture({
+            const dailyWrite = memSvc.appendDaily(dailyLogEntry).then(() => {
+              serverLogger.info('memory', '每日记忆已记录（with-tools）', `userId=${uid}`);
+            });
+            if (!shouldConsiderForMemory(lastUser!.content, result.content ?? '')) {
+              await dailyWrite;
+              return;
+            }
+            await Promise.all([dailyWrite, runConsiderCapture({
               userMessage: lastUser!.content.trim(),
               assistantReply: result.content.trim(),
               providerId: llmConfig.providerId,
@@ -747,7 +761,7 @@ export function createChatRouter(
               apiKey: llmConfig.apiKey,
               memoryService: memSvc,
               workspaceId: uid,
-            });
+            })]);
           })().catch((err: any) => serverLogger.error('chat/with-tools (consider-capture)', err.message));
         });
       }
@@ -903,7 +917,15 @@ export function createChatRouter(
         initialLoadedToolNames: resolveInitialLoadedTools(scene, reqLoadedTools, lastUserMessage),
       });
       const lastUser = [...chatMessages].reverse().find((m) => m.role === 'user');
-      if ((!persisted||persisted.status==='completed')&&shouldConsiderForMemory(lastUser?.content ?? '', result.content ?? '')) {
+      if (persisted?.status === 'completed' && userId && userId !== 'anonymous') {
+        fireHook('chat_round_complete', {
+          userId,
+          sessionId: persisted.sessionId,
+          lastUserMessage,
+          lastAssistantContent: persisted.content ?? result.content ?? '',
+        });
+      }
+      if ((!persisted||persisted.status==='completed')&&shouldLogDailyTurn(lastUser?.content ?? '', result.content ?? '')) {
         const uid = userId;
         setImmediate(() => {
           (async () => {
@@ -911,9 +933,14 @@ export function createChatRouter(
             const userMsgPreview = lastUser!.content.trim().slice(0, 100);
             const assistantPreview = result.content.trim().slice(0, 200);
             const dailyLogEntry = `[对话] 用户: ${userMsgPreview}... | 助手: ${assistantPreview}...`;
-            await memSvc.appendDaily(dailyLogEntry);
-            serverLogger.info('memory', '每日记忆已记录（agent）', `userId=${uid}`);
-            await runConsiderCapture({
+            const dailyWrite = memSvc.appendDaily(dailyLogEntry).then(() => {
+              serverLogger.info('memory', '每日记忆已记录（agent）', `userId=${uid}`);
+            });
+            if (!shouldConsiderForMemory(lastUser!.content, result.content ?? '')) {
+              await dailyWrite;
+              return;
+            }
+            await Promise.all([dailyWrite, runConsiderCapture({
               userMessage: lastUser!.content.trim(),
               assistantReply: result.content.trim(),
               providerId: llmConfig.providerId,
@@ -922,7 +949,7 @@ export function createChatRouter(
               apiKey: llmConfig.apiKey,
               memoryService: memSvc,
               workspaceId: uid,
-            });
+            })]);
           })().catch((err: any) => serverLogger.error('chat/agent (consider-capture)', err.message));
         });
       }
@@ -1146,14 +1173,18 @@ export function createChatRouter(
               userId, lastUserMessage, lastAssistantContent: settled.content,
             });
           }
-          if (executed && settled.status === 'completed' && shouldConsiderForMemory(lastUserMessage, settled.content)) {
+          if (executed && settled.status === 'completed' && shouldLogDailyTurn(lastUserMessage, settled.content)) {
             setImmediate(() => {
               void (async () => {
                 const memoryService = (await getMemoryServiceForUser(userId)) ?? defaultMemoryService;
-                await memoryService.appendDaily(`[对话] 用户: ${lastUserMessage.slice(0, 100)}... | 助手: ${settled.content.slice(0, 200)}...`);
-                await runConsiderCapture({ userMessage: lastUserMessage, assistantReply: settled.content,
+                const dailyWrite = memoryService.appendDaily(`[对话] 用户: ${lastUserMessage.slice(0, 100)}... | 助手: ${settled.content.slice(0, 200)}...`);
+                if (!shouldConsiderForMemory(lastUserMessage, settled.content)) {
+                  await dailyWrite;
+                  return;
+                }
+                await Promise.all([dailyWrite, runConsiderCapture({ userMessage: lastUserMessage, assistantReply: settled.content,
                   providerId: llmConfig.providerId, modelId: llmConfig.modelId, baseUrl: llmConfig.baseUrl,
-                  apiKey: llmConfig.apiKey, memoryService, workspaceId: userId });
+                  apiKey: llmConfig.apiKey, memoryService, workspaceId: userId })]);
               })().catch((error) => serverLogger.error('chat/run (consider-capture)', error instanceof Error ? error.message : String(error)));
             });
           }
@@ -1226,7 +1257,7 @@ export function createChatRouter(
         });
       }
       const lastUser = [...chatMessages].reverse().find((m) => m.role === 'user');
-      if (shouldConsiderForMemory(lastUser?.content ?? '', deliveredContent ?? '')) {
+      if (shouldLogDailyTurn(lastUser?.content ?? '', deliveredContent ?? '')) {
         const uid = userId;
         setImmediate(() => {
           (async () => {
@@ -1234,9 +1265,14 @@ export function createChatRouter(
             const userMsgPreview = lastUser!.content.trim().slice(0, 100);
             const assistantPreview = (deliveredContent ?? '').trim().slice(0, 200);
             const dailyLogEntry = `[对话] 用户: ${userMsgPreview}... | 助手: ${assistantPreview}...`;
-            await memSvc.appendDaily(dailyLogEntry);
-            serverLogger.info('memory', '每日记忆已记录（agent/stream）', `userId=${uid}`);
-            await runConsiderCapture({
+            const dailyWrite = memSvc.appendDaily(dailyLogEntry).then(() => {
+              serverLogger.info('memory', '每日记忆已记录（agent/stream）', `userId=${uid}`);
+            });
+            if (!shouldConsiderForMemory(lastUser!.content, deliveredContent ?? '')) {
+              await dailyWrite;
+              return;
+            }
+            await Promise.all([dailyWrite, runConsiderCapture({
               userMessage: lastUser!.content.trim(),
               assistantReply: (deliveredContent ?? '').trim(),
               providerId: llmConfig.providerId,
@@ -1245,7 +1281,7 @@ export function createChatRouter(
               apiKey: llmConfig.apiKey,
               memoryService: memSvc,
               workspaceId: uid,
-            });
+            })]);
           })().catch((err: any) => serverLogger.error('chat/agent/stream (consider-capture)', err.message));
         });
       }

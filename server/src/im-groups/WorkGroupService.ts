@@ -214,7 +214,8 @@ export class WorkGroupService {
         apiKey: llm.apiKey,
       });
       return (reply ?? '').trim() || null;
-    } catch {
+    } catch (error) {
+      serverLogger.warn('im-groups', '模型调用失败', error instanceof Error ? error.name : 'unknown');
       return null;
     }
   }
@@ -389,22 +390,46 @@ export class WorkGroupService {
         return (await this.getGroup(userId, group.id)) ?? group;
       }
       void loopPromise;
-    } else if (group.status === 'completed') {
-      // 群已完成后用户追加指示：主管回应并可视需要继续
-      const reply =
-        (await this.invokeLLM(
-          userId,
-          '你是群里的 X 主管，刚带队完成了任务。用户刚刚在群里补充了一句话，请简短自然地回应并说明下一步建议（100字以内）。',
-          `任务目标：${group.goal}\n用户新消息：${text}`,
-        )) || `收到你的补充：「${text}」，如果需要我重新派发给群里的 Bot 调整，随时告诉我！`;
+    } else if (group.status === 'completed' || group.status === 'failed') {
+      const ack = /^(好的?|收到|明白了?|谢谢你?|多谢|辛苦了?|不用了|不用继续了|可以了|没问题了|ok|thanks|👍)[啊啦嗯！!。.，,\s]*$/i.test(text);
+      const retry = !ack && !/不用|不要|别再|停止|取消|无需|不必|不需要|不想|不再|算了/.test(text) &&
+        /没(?:有)?(?:被)?(?:看到|解决|完成|收到|效果|用|好)|未解决|不对|重做|重新|继续|再试|重试/.test(text);
+      const decision = ack || retry ? null : extractJson(await this.invokeLLM(
+        userId,
+        '你是群主管。用户反馈未解决、缺少成果、请求修改或新增工作时只返回 {"action":"resume"}。普通咨询、致谢、叫停时根据已有交付回答，只返回 {"action":"reply","message":"具体答复"}。不要声称已执行新工作。',
+        `目标：${group.goal}\n最近对话：${this.formatTranscript(group)}`,
+      ));
+      const latest = await this.getGroup(userId, groupId);
+      if (!latest) throw new Error('群聊不存在');
+      if (latest.messages.at(-1)?.id !== group.messages.at(-1)?.id) return latest;
+      const resume = retry || decision?.action === 'resume';
+      const bot = group.plan.find(step => step.status === 'running' || step.status === 'failed') ?? group.plan.at(-1);
+      if (resume && bot) {
+        this.webContextByGroup.delete(groupId);
+        const remaining = group.status === 'failed' ? group.plan.filter(step => step.status === 'pending') : [];
+        group.plan = [{
+          ...bot, id: `step-${uuid()}`, status: 'pending', qaRounds: 0, output: undefined,
+          task: `结合原目标和此前交付，处理用户最新反馈「${text}」。直接给出可查看的完整结果，无法完成时说明具体阻碍。`,
+        }, ...remaining];
+        group.status = 'running';
+        group.pendingDecision = null;
+      }
+      const answer = decision?.action === 'reply' && typeof decision.message === 'string'
+        ? decision.message.trim() : '';
       await this.appendMessage(userId, group, {
         senderId: SUPERVISOR_MEMBER.id,
         senderName: SUPERVISOR_MEMBER.name,
         senderAvatar: SUPERVISOR_MEMBER.avatar,
         senderKind: 'supervisor',
-        type: 'chat',
-        content: reply,
+        type: resume && bot ? 'assignment' : 'chat',
+        content: resume && bot ? `@${bot.botName} 请按最新反馈继续处理，在群里直接交付结果。`
+          : ack ? '好的。' : answer || '暂时无法确认下一步，尚未派发任务。请稍后重试，或回复“继续”重新派发。',
       });
+      if (group.status === 'running') {
+        const loop = this.runGroupLoop(userId, group.id);
+        if (options?.awaitSettlement) await loop;
+        else void loop.catch(() => serverLogger.warn('im-groups', '群续办失败'));
+      }
     }
 
     return (await this.getGroup(userId, group.id)) ?? group;
@@ -740,7 +765,8 @@ ${options?.mustDeliver ? '- 主管已要求你现在必须交付。只能返回 
           ? parsed.message.trim()
           : typeof parsed.question === 'string'
             ? parsed.question.trim()
-            : `已完成「${step.task}」。`;
+            : '';
+      if (!message) throw new Error('模型未提供交付内容，请回复“继续”重试。');
       const question = typeof parsed.question === 'string' ? parsed.question.trim() : undefined;
       const decisionOptions = Array.isArray(parsed.options)
         ? parsed.options.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 5)
@@ -755,10 +781,10 @@ ${options?.mustDeliver ? '- 主管已要求你现在必须交付。只能返回 
       return { status, message, question, options: decisionOptions, selectionMode, urls };
     }
 
-    // 无 LLM 时的兜底输出
+    if (!raw?.trim()) throw new Error('模型未返回结果，本轮未完成。请稍后回复“继续”重试。');
     return {
       status: 'done',
-      message: raw?.trim() || `我已完成「${step.task}」的初步整理，核心要点已同步在群内供下一步衔接。`,
+      message: raw.trim(),
     };
   }
 
@@ -893,7 +919,7 @@ ${options?.mustDeliver ? '- 主管已要求你现在必须交付。只能返回 
       (await this.invokeLLM(
         userId,
         '你是群里的 X 主管。所有 Bot 成员已经完成各自任务，请用 150~260 字给老板写一份清晰、有条理的最终汇报总结。',
-        `总目标：${group.goal}\n各成员交付：\n${deliverables}`,
+        `总目标：${group.goal}\n最近用户反馈：${group.messages.filter(m => m.senderKind === 'user').at(-1)?.content ?? '无'}\n各成员交付：\n${deliverables}`,
       )) || `本次任务「${group.goal}」已全部完成！\n\n各成员交付汇总：\n${deliverables}`;
 
     group.status = 'completed';

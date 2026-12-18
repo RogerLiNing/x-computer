@@ -82,3 +82,9 @@ describe('filterToolsByPlan', () => {
     expect(filterToolsByPlan(tools, ['advanced_tools'])).toEqual(tools);
   });
 });
+
+it('lets basic users configure their mail without granting deletion or MCP', () => {
+  const mail = ['x.list_email_configs','x.set_email_config','x.list_email_imap_config','x.set_email_imap_config','x.check_email'];
+  const defs = [...mail,'x.delete_email_config','mcp.test.admin'].map(name => ({ name, description: '', parameters: {} }));
+  expect(filterToolsByPlan(defs, ['basic_features']).map(t => t.name)).toEqual(mail);
+});

@@ -32,7 +32,7 @@ import type { MiniAppLogStore } from '../miniAppLogStore.js';
 import { callLLM, callLLMWithTools, callLLMGenerateImage, type LLMToolDef } from '../chat/chatService.js';
 import { resolveLLMCredentials } from '../llm/credentialResolver.js';
 import { serverLogger } from '../observability/ServerLogger.js';
-import { getModelVisibleSkills, getDiscoveredSkills, getSkillContentByName, deleteSkill } from '../skills/discovery.js';
+import { getModelVisibleSkills, getDiscoveredSkills, getSkillContentByName, readSkillSidecar, deleteSkill } from '../skills/discovery.js';
 import { installFromSkillHub, installFromUrl, searchSkillHub } from '../skills/install.js';
 import { getSkillToolsToRegister } from '../skills/skillTools.js';
 import { addMessage as addXProactiveMessage, markRead as markXProactiveRead } from '../x/XProactiveMessages.js';
@@ -2179,11 +2179,13 @@ export class ToolExecutor {
           };
         }
         const skillPath = `skills/${skill.dirName}`;
+        const adaptation = readSkillSidecar(name, 'X-COMPUTER.md', userId)?.trim();
         const block = [
           `<skill_content name="${skill.name}">`,
           `# Skill: ${skill.name}`,
           '',
           skill.content.trim(),
+          ...(adaptation ? ['', '## X-Computer 适配说明', '', adaptation] : []),
           '',
           `## Skill 所在位置（沙箱内）`,
           `- **目录路径**: \`${skillPath}/\`（相对沙箱根）`,

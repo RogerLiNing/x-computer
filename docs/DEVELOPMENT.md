@@ -1,6 +1,6 @@
 # X-Computer 开发状态文档
 
-本文档描述当前（v0.1.1）开发状态，作为下一步迭代的标准参考。最后更新：2026-02-24。
+本文档描述当前（v0.1.1）开发状态，作为下一步迭代的标准参考。最后更新：2026-12-18。
 
 > **基础设施计划**：多用户支持与云端存储的详细设计见 [INFRASTRUCTURE_MULTIUSER_CLOUD.md](./INFRASTRUCTURE_MULTIUSER_CLOUD.md)。
 > **需求管理**：所有功能需求以表格形式记录在 [REQUIREMENTS.md](./REQUIREMENTS.md)，含状态（待开发/开发中/已完成）与优先级（P0–P3）。提供新需求时会先评估并录入该表，再按优先级开发。
@@ -242,6 +242,8 @@ x-computer/
 **环境变量**：
 - `X_COMPUTER_EMAIL_CHECK_INTERVAL_MS`：邮件检查间隔毫秒数，默认 60000（1 分钟）；设为 30000 可改为 30 秒
 - `X_COMPUTER_TOOL_LOADING_MODE`：`all` 或 `on_demand`，覆盖 .x-config.json 中的 tool_loading_mode
+- `FRONTEND_URL`：主前端地址，同时作为 CORS 白名单和支付/OAuth 回跳地址
+- `FRONTEND_URLS`：额外 CORS 来源，逗号分隔。生产环境还会放行与请求 `Host` 相同的 HTTPS Origin，便于同一站点绑定多个域名
 
 用户可在设置页修改配置，修改后的值优先于默认配置并同步到云端。
 
@@ -293,8 +295,12 @@ x-computer/
 | POST | /api/memory/capture | 记忆捕获。Body: `{ content, type?, workspaceId?, providerId?, modelId?, baseUrl?, apiKey? }`；传向量配置则写入后建向量索引（可指定 workspaceId） |
 | POST | /api/memory/rebuild-index | 从已有 memory/*.md 重建向量索引（batch 嵌入）。Body: `{ providerId, modelId, baseUrl?, apiKey?, workspaceId? }`，返回 `{ indexed, filesFound, fileNames, workspaceRoot, embedError? }` |
 | POST | /api/memory/consider-capture | 自动记忆判断（OpenClaw 式）。Body: `{ userMessage, assistantReply, providerId, modelId, baseUrl?, apiKey?, vectorProviderId?, vectorModelId?, vectorBaseUrl?, vectorApiKey?, workspaceId? }`，传向量配置则写入后建索引（可指定 workspaceId） |
+| GET | /api/personal-agent/state | 个人助理配置、跟进事项与主动消息记录。需登录。打开后会写入默认配置，便于后台巡检覆盖该用户 |
+| PUT | /api/personal-agent/config | 更新个人助理配置。需登录 |
+| POST | /api/personal-agent/trigger | 立即触发晨间简报、晚间复盘、跟进、闲时关怀或主动办事。Body: `{ kind }`。需登录 |
 | POST | /api/signals/emit | 脚本发送信号（监控脚本判断条件满足后调用，唤醒 agent）。Body: `{ signal: string, payload?: object }`；需登录（X-User-Id）。返回 `{ ok, fired, skipped }` |
 | GET | /api/capabilities | 能力列表（内置工具 + 已注册 MCP/Skill），返回 `[{ name, description }]` |
+| GET | /api/skills | 已发现 Skill 列表（项目内置 `skills/` + 工作区/用户沙箱）。需登录 |
 | GET | /api/skills/search | Skill 市场搜索（SkillHub）。Query: `q`（关键词）、`limit`（默认 20）；返回 `{ ok, skills }`，skills 含 slug、description、version |
 | GET | /api/skills/recommended | 精选 Skill 推荐（已安装的标记 installed） |
 | POST | /api/capabilities/register | 注册能力。Body: `{ name, description, source?: mcp|skill }` |
@@ -420,6 +426,7 @@ x-computer/
 - [x] **X 感知用户与 AI 助手对话并优化助手**：X 作为「电脑主人」可感知用户与 AI 助手的近期对话（工具 **read_recent_assistant_chat**，读 DB 中聊天会话），并可更新「AI 助手专用说明」（**update_assistant_prompt** 写入 `memory/ASSISTANT_PROMPT.md`），该说明在用户与 AI 助手对话时注入系统提示，使助手更好服务用户；可定时执行（如每日自检：读近期对话 → 判断助手表现 → 必要时更新助手提示词）
 - [x] **X 创建与管理智能体**：X 是**管理者**，可创建多个**智能体**作为执行者。工具 **x.create_agent**：创建智能体（name、system_prompt、tool_names、可选 goal_template / output_description）；**x.list_agents**：列出当前用户的智能体；**x.run_agent**：派发任务（agent_id、goal），智能体用自己的提示词与工具执行并返回结果；**x.update_agent** / **x.remove_agent**：更新或删除。智能体定义存用户配置 `x_agents`；派发时用该用户 LLM 配置与限定工具列表执行一轮 Agent 循环。
 - [x] **X 主脑自主定时执行**：X 可**自己指定何时执行**，不依赖用户主动来找。工具 **x.schedule_run**：传入 intent（到点要做什么）、at（单次时间，ISO 或时间戳）或 cron（五段 cron 如 `0 9 * * *` 每天 9:00）；到点后以对应用户身份自动跑一次 Agent，不限制内容（进化提示词、搜索、写脚本、通知用户等）。**添加前先查已有**：**x.list_scheduled_runs** 列出当前用户已有定时任务（id、intent、下次运行、cron），避免重复添加；**x.remove_scheduled_run** 传入 jobId 可删除重复或不再需要的任务。定时任务持久化到 DB（`scheduled_jobs` 表），重启后自动加载；每次定时执行结束后若该用户无任何定时任务则自动添加一条默认定时（每天 9:00 自检），**保证至少有一个唤醒任务**。主脑被提示：每次运行应有目标、用沙箱记录任务清单、完成后定下一个定时；添加定时前先 list 避免重复。**定时任务用到的 LLM 配置**：优先读该用户 DB 中的 `llm_config`（前端「系统设置」同步）；若未配置或未同步，则使用环境变量 **OPENROUTER_API_KEY**（及可选 **OPENROUTER_MODEL**，默认 `openai/gpt-4o-mini`），或 **LLM_API_KEY** / **LLM_MODEL**，避免因「未在云端保存配置」而跳过执行；若仍无配置则跳过并在 X 主脑入口推送「需要配置」类消息。GET `/api/x/scheduled-jobs` 可查看当前用户的定时任务列表；GET `/api/x/scheduler-status` 可确认调度器是否运行、任务数与下次运行时间。**用户可手动触发立即执行**：POST `/api/x/run-now`（可选 body `{ intent }`），与定时任务同流程（自检、工具可用），便于观察 X 如何操作；X 主脑入口提供「立即执行一次」按钮。**R018 失败重试**：定时与 run-now 在 LLM/网络瞬时错误时自动重试（最多 2 次、指数退避）。**R014 事件驱动**：用户追加聊天消息（POST /chat/sessions/:id/messages）或任务完成（task_complete 钩子）时自动触发 X 执行一次（节流 60s/用户）。**R015 用户待办**：GET/POST/DELETE `/api/x/pending-requests` 管理「给 X 的待办/留言」；X 工具 **read_pending_requests**、**clear_pending_requests** 读取与清除。
+- [x] 内置 Skills（R074）：仓库 `skills/` 预置 25 个默认技能，含办公文档、设计、文档共写、MCP 构建、网页测试、提问澄清、头脑风暴、计划、排障、TDD、完成前验证与 React 实践。开发时从仓库根目录发现；`skill.load` 会附带各技能的 `X-COMPUTER.md` 适配说明。生产部署包包含 `skills/`。
 - [x] 后端：任务编排、四域步骤模板、17 个模拟工具、策略与风险、审计日志
 - [x] 后端：沙箱文件系统 (SandboxFS)、沙箱命令 (SandboxShell)
 - [x] **Python 执行**（R020）：工具 **python.run** 在用户沙箱内执行 .py 脚本，可传 args、timeout，返回 stdout/stderr/exitCode；X 可用 file.write 写脚本后调用以编写、执行与调试
@@ -458,6 +465,8 @@ x-computer/
 **超级电脑 AI 与系统提示词进化**：参见 [SUPER_AI_PROMPT_AND_EVOLUTION_PLAN.md](./SUPER_AI_PROMPT_AND_EVOLUTION_PLAN.md)（主脑人设、OpenClaw 借鉴、记忆与 MCP/Skill 进化、分阶段开发计划）。
 
 **迭代开发计划（对齐 OpenClaw/OpenCode）**：参见 [DEV_PLAN_OPENCLAW_OPENCODE.md](./DEV_PLAN_OPENCLAW_OPENCODE.md)（阶段任务、参考标准、实施顺序）。
+
+**个人助理**：后台每 5 分钟巡检一次，启动时立即巡检。晨间简报在设定小时之后、晚间复盘开始前都会补发当天未发送的一份；主动消息写入用户已有的「个人助理」IM 会话。每轮完成的对话都会记入 `memory/YYYY-MM-DD.md`，寒暄也会留下当日记录；长期事实仍由 consider-capture 判断后写入。主动办事由对话里的新情况触发：用户提到新安排或变化后，个人助理先做结构化判断；若发现用户没开口但值得帮忙的事，会先搜索整理，再主动告知。同一机会不会重复打扰。
 
 **记忆与工作区**：记忆文件（memory/*.md）与向量索引（memory/.vector_index.json）均写在服务端「工作区」内。默认工作区为系统临时目录下的 `x-computer-workspace`。若希望使用项目内的 `memory` 目录（便于重建索引时扫到已有文件），可设置环境变量 `X_COMPUTER_WORKSPACE` 指向包含 `memory` 的目录后重启服务，例如：`X_COMPUTER_WORKSPACE=. npm run dev`（在项目根执行）。
 

@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS hooks (
   enabled TINYINT(1) NOT NULL DEFAULT 1,
   failure_mode VARCHAR(20) NOT NULL DEFAULT 'failOpen',
   timeout_ms INT NOT NULL DEFAULT 5000,
-  headers JSON DEFAULT ('{}'),
+  headers JSON,
   priority INT NOT NULL DEFAULT 100,
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL,

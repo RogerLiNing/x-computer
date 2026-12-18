@@ -11,5 +11,30 @@
   },
   "database": {
     "type": "mysql"
+  },
+  "runtime_profile": "full",
+  "llm_config": {
+    "providers": [
+      {
+        "id": "Minimax",
+        "name": "Minimax",
+        "baseUrl": "https://api.minimaxi.com/v1",
+        "apiKey": "{env:MINIMAX_API_KEY}"
+      },
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "apiKey": "{env:OPENROUTER_API_KEY}"
+      }
+    ],
+    "defaultByModality": {
+      "chat": { "providerId": "Minimax", "modelId": "MiniMax-M2.7-highspeed" },
+      "text": { "providerId": "Minimax", "modelId": "MiniMax-M2.7-highspeed" },
+      "video": { "providerId": "Minimax", "modelId": "MiniMax-M2.7-highspeed" },
+      "image": { "providerId": "Minimax", "modelId": "MiniMax-M2.7-highspeed" },
+      "image_edit": { "providerId": "Minimax", "modelId": "qwen-image-plus-2026-01-09" },
+      "vector": { "providerId": "openrouter", "modelId": "qwen/qwen3-embedding-8b" }
+    }
   }
 }
