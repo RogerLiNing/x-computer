@@ -89,6 +89,10 @@ export class SandboxShell {
 
   getExecutionMode(): 'container' | 'host' { return this.useContainer && this.containerManager && this.userId ? 'container' : 'host'; }
 
+  getWorkspaceRoot(): string {
+    return this.workspaceRoot;
+  }
+
   async execute(command: string, cwd?: string, timeoutOverrideMs?: number, signal?: AbortSignal): Promise<ShellResult> {
     signal?.throwIfAborted();
     this.workspaceRoot=await realpath(this.workspaceRoot);

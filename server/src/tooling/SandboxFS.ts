@@ -107,7 +107,10 @@ export class SandboxFS {
     while(true) {
       try {
         const actual=await fs.realpath(ancestor);
-        if(actual!==root&&!actual.startsWith(root+path.sep))throw new Error('Symlink traversal detected — access denied');
+        const actualRel = path.relative(root, actual);
+        if(actual!==root&&(actualRel==='..'||actualRel.startsWith('..'+path.sep)||path.isAbsolute(actualRel))) {
+          throw new Error('Symlink traversal detected — access denied');
+        }
         return resolved;
       } catch(error) {
         if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
@@ -123,6 +126,28 @@ export class SandboxFS {
   /** Public sandbox path resolution for callers that need an absolute host path. */
   async resolvePath(userPath: string): Promise<string> {
     return this.resolve(userPath);
+  }
+
+  /**
+   * 解析可执行/可读文件的真实路径，并确保 realpath 后仍在沙箱根内（禁止 symlink 逃逸）。
+   */
+  async resolveWithinRoot(userPath: string): Promise<{ path: string; root: string }> {
+    const root = await fs.realpath(this.root);
+    const logical = await this.resolve(userPath);
+    let absPath: string;
+    try {
+      absPath = await fs.realpath(logical);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error('Path not found within sandbox');
+      }
+      throw error;
+    }
+    const relative = path.relative(root, absPath);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+      throw new Error('Symlink traversal detected — access denied');
+    }
+    return { path: absPath, root };
   }
 
   async list(dirPath: string): Promise<FSEntry[]> {

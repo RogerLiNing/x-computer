@@ -504,6 +504,24 @@ async function saveMiniApps(setConfig: (userId: string, key: string, value: stri
   await setConfig(userId, X_MINI_APPS_CONFIG_KEY, JSON.stringify(list));
 }
 
+/** python.run 白名单环境变量，避免泄露宿主机密钥等 process.env。 */
+export function buildPythonRunEnv(sandboxRoot: string): NodeJS.ProcessEnv {
+  const pick = (...keys: string[]) => {
+    const out: Record<string, string> = {};
+    for (const key of keys) {
+      const v = process.env[key];
+      if (v !== undefined && v !== '') out[key] = v;
+    }
+    return out;
+  };
+  return {
+    ...pick('PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM'),
+    HOME: sandboxRoot,
+    USER: 'x-computer',
+    PYTHONUNBUFFERED: '1',
+    PYTHONDONTWRITEBYTECODE: '1',
+  };
+}
 
 export class ToolExecutor {
   private expertDispatchRunner?:ExpertDispatchRunner;
@@ -1736,17 +1754,50 @@ export class ToolExecutor {
         const scriptPath = String(input.scriptPath ?? '').trim().replace(/^\//, '');
         if (!scriptPath) throw new Error('python.run: scriptPath 必填');
         if (!/\.py$/i.test(scriptPath)) throw new Error('python.run: 仅支持 .py 脚本');
-        const path = await import('path');
-        const root = fs.getRoot();
-        const absPath = path.resolve(root, scriptPath);
-        if (!absPath.startsWith(root)) throw new Error('python.run: 脚本路径必须在沙箱内');
+        const pathMod = await import('path');
+        let absPath: string;
+        let root: string;
+        try {
+          ({ path: absPath, root } = await fs.resolveWithinRoot(scriptPath));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(`python.run: 脚本路径必须在沙箱内（${msg}）`);
+        }
         const args: string[] = Array.isArray(input.args) ? input.args.map((a) => String(a)) : [];
         const timeoutMs = Math.min(120000, Math.max(5000, Number(input.timeout) || 30000));
         ctx?.signal?.throwIfAborted();
+
+        const scope = ctx as { userId?: string; agentId?: string; agentRunId?: string; signal?: AbortSignal } | undefined;
+        const sandboxTarget =
+          scope?.userId && scope.userId !== 'anonymous' && this.userSandboxManager
+            ? scope.agentId
+              ? await this.userSandboxManager.getForAgent(scope.userId, scope.agentId, scope.agentRunId)
+              : await this.userSandboxManager.getForUser(scope.userId)
+            : undefined;
+        const runner = sandboxTarget?.sandboxShell;
+        if (runner) {
+          const fsp = await import('fs/promises');
+          const shellRoot = await fsp.realpath(runner.getWorkspaceRoot());
+          const relToShell = pathMod.relative(shellRoot, absPath);
+          if (!(relToShell === '..' || relToShell.startsWith(`..${pathMod.sep}`) || pathMod.isAbsolute(relToShell))) {
+            const rel = relToShell.split(pathMod.sep).join('/');
+            const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+            const command = ['python3', shellQuote(rel), ...args.map(shellQuote)].join(' ');
+            const result = await runner.execute(command, undefined, timeoutMs, scope?.signal);
+            return {
+              exitCode: result.exitCode,
+              stdout: result.stdout,
+              stderr: result.stderr,
+            };
+          }
+        }
+
+        const env = buildPythonRunEnv(root);
         return new Promise((resolve, reject) => {
           const proc = spawn('python3', [absPath, ...args], {
             cwd: root, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env, HOME: root, USER: 'x-computer', PYTHONUNBUFFERED: '1' },
+            env,
+            shell: false,
           });
           let stdout = '';
           let stderr = '';
