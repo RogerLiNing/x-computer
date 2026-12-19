@@ -54,7 +54,7 @@ const REAL_DECISION_RE =
   /预算|定价|报价|付费|花钱|对外发布|公开发布|上线策略|删除|不可逆|授权账号|签约|合同|二选一|还是|选哪个|要不要/i;
 
 export function extractHttpUrls(text: string): string[] {
-  const found = text.match(/https?:\/\/[^\s<>"'）)\]，。；;]+/gi) ?? [];
+  const found = text.match(/https?:\/\/[^\s<>"'）)\]，。；;」』】》]+/gi) ?? [];
   const urls: string[] = [];
   for (const raw of found) {
     const cleaned = raw.replace(/[.,;:!?]+$/g, '');

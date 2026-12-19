@@ -1989,6 +1989,7 @@ export const api = {
         status: 'running' | 'waiting_user' | 'completed' | 'failed';
         members: Array<{ id: string; name: string; avatar: string; role: string; kind: 'supervisor' | 'bot' | 'user' }>;
         plan: Array<{
+          toolCalls?: ToolCallRecord[];
           id: string;
           botId: string;
           botName: string;
@@ -2001,6 +2002,8 @@ export const api = {
         messages: Array<{
           id: string;
           groupId: string;
+          stepId?: string;
+          toolCalls?: ToolCallRecord[];
           senderId: string;
           senderName: string;
           senderAvatar: string;
@@ -2033,6 +2036,10 @@ export const api = {
     request<{
       group: Awaited<ReturnType<typeof api.listWorkGroups>>['groups'][number];
     }>('/im/groups', { method: 'POST', body: JSON.stringify(body) }),
+  workGroupQQ: (groupId: string, revoke = false) =>
+    request<{ command?: string; revoked?: boolean }>(`/im/groups/${encodeURIComponent(groupId)}/qq`, {
+      method: 'POST', body: JSON.stringify({ revoke }),
+    }),
   replyWorkGroup: (groupId: string, content: string) =>
     request<{
       group: Awaited<ReturnType<typeof api.listWorkGroups>>['groups'][number];

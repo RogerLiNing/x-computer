@@ -12,6 +12,7 @@ import { loadAgentsFromDb } from '../routes/agents.js';
 import type { PersonalAgentService } from '../personal-agent/PersonalAgentService.js';
 import {
   IM_WORK_GROUPS_CONFIG_KEY,
+  type GroupCall,
   type GroupMessageType,
   type GroupSenderKind,
   type PendingUserDecision,
@@ -22,6 +23,7 @@ import {
 } from './types.js';
 import {
   ensureDecisionOptions,
+  defaultFetchPage,
   gatherWorkGroupWebContext,
   inferSelectionMode,
   isOperationalBlocker,
@@ -408,7 +410,7 @@ export class WorkGroupService {
         this.webContextByGroup.delete(groupId);
         const remaining = group.status === 'failed' ? group.plan.filter(step => step.status === 'pending') : [];
         group.plan = [{
-          ...bot, id: `step-${uuid()}`, status: 'pending', qaRounds: 0, output: undefined,
+          ...bot, toolCalls: [], id: `step-${uuid()}`, status: 'pending', qaRounds: 0, output: undefined,
           task: `结合原目标和此前交付，处理用户最新反馈「${text}」。直接给出可查看的完整结果，无法完成时说明具体阻碍。`,
         }, ...remaining];
         group.status = 'running';
@@ -582,7 +584,7 @@ export class WorkGroupService {
             senderName: nextStep.botName,
             senderAvatar: nextStep.botAvatar,
             senderKind: 'bot',
-            type: 'deliverable',
+            type: 'deliverable', stepId: nextStep.id, toolCalls: nextStep.toolCalls,
             content: botOutcome.message,
           });
           continue;
@@ -672,7 +674,7 @@ export class WorkGroupService {
           senderName: nextStep.botName,
           senderAvatar: nextStep.botAvatar,
           senderKind: 'bot',
-          type: 'deliverable',
+          type: 'deliverable', stepId: nextStep.id, toolCalls: nextStep.toolCalls,
           content: output,
         });
         continue;
@@ -681,6 +683,9 @@ export class WorkGroupService {
       const group = await this.getGroup(userId, groupId);
       if (group) {
         group.status = 'failed';
+        for (const step of group.plan) {
+          if (step.status === 'running') step.status = 'failed';
+        }
         await this.appendMessage(userId, group, {
           senderId: 'system',
           senderName: '系统',
@@ -695,6 +700,45 @@ export class WorkGroupService {
     }
   }
 
+  // Concurrent page fetches must persist snapshots in order.
+  private readonly progressWrites = new Map<string, Promise<void>>();
+
+  private persistProgress(userId: string, group: WorkGroup) {
+    const pending = this.progressWrites.get(group.id) ?? Promise.resolve();
+    const write = pending.then(() => this.saveGroup(userId, group));
+    this.progressWrites.set(group.id, write);
+    return write.finally(() => {
+      if (this.progressWrites.get(group.id) === write) this.progressWrites.delete(group.id);
+    });
+  }
+
+  private async trackCall<T>(
+    userId: string, group: WorkGroup, step: WorkGroupPlanStep,
+    toolName: GroupCall['toolName'], target: string, execute: () => Promise<T>,
+    text: (result: T) => string | null,
+  ): Promise<T> {
+    const call: GroupCall = { id: uuid(), toolName, input: { target }, status: 'running' };
+    (step.toolCalls ??= []).push(call);
+    await this.persistProgress(userId, group);
+    const start = this.now();
+    try {
+      const result = await execute();
+      const value = text(result);
+      if (value?.trim()) {
+        call.status = 'completed';
+        call.output = { characters: value.length };
+      }
+      return result;
+    } finally {
+      if (call.status === 'running') {
+        call.status = 'failed';
+        call.error = '未获得有效结果';
+      }
+      call.duration = this.now() - start;
+      await this.persistProgress(userId, group);
+    }
+  }
+
   private async ensureWebContext(
     userId: string,
     group: WorkGroup,
@@ -705,9 +749,16 @@ export class WorkGroupService {
     if (cached && (!extraUrls || extraUrls.length === 0)) return cached;
     const latest = (await this.getGroup(userId, group.id)) ?? group;
     const context = await gatherWorkGroupWebContext({
-      texts: [latest.goal, step.task, this.formatTranscript(latest), cached],
+      texts: [latest.goal, step.task, ...latest.messages
+        .filter(message => message.senderKind !== 'system' && message.type !== 'assignment')
+        .slice(-16).map(message => message.content), cached],
       extraUrls,
-      fetchPage: this.fetchPage,
+      fetchPage: url => {
+        let host = '公开网页';
+        try { host = new URL(url).hostname; } catch { /* fetcher validates the URL */ }
+        return this.trackCall(userId, group, step, 'group.web', host,
+          () => (this.fetchPage ?? defaultFetchPage)(url), page => page?.text ?? null);
+      },
     });
     if (context) this.webContextByGroup.set(group.id, context);
     return context || cached;
@@ -735,7 +786,11 @@ export class WorkGroupService {
     urls?: string[];
   }> {
     const webContext = await this.ensureWebContext(userId, group, step);
-    const raw = await this.invokeLLM(
+    const transcript = await this.trackCall(userId, group, step, 'group.context',
+      webContext ? '群聊记录与共享网页资料' : '群聊记录',
+      async () => this.formatTranscript(group), value => value);
+    const raw = await this.trackCall(userId, group, step, 'group.generate', '成员答复',
+      () => this.invokeLLM(
       userId,
       `${step.systemPrompt}
 
@@ -751,8 +806,8 @@ export class WorkGroupService {
 - 读网页、抓榜单、看仓库内容是你自己的工作，不要向老板要 HTML、清单或访问权限。
 - 普通可执行细节尽量直接完成或问主管，只有真正需要用户做主时才返回 need_user_decision。
 ${options?.mustDeliver ? '- 主管已要求你现在必须交付。只能返回 status=done，根据已有资料写出结果。' : ''}`,
-      `总目标：${group.goal}\n你的子任务：${step.task}\n群聊上下文：\n${this.formatTranscript(group)}\n\n已读取的公开页面：\n${webContext || '（本次任务没有需要预先读取的网页，或页面尚未读到）'}`,
-    );
+      `总目标：${group.goal}\n你的子任务：${step.task}\n群聊上下文：\n${transcript}\n\n已读取的公开页面：\n${webContext || '（本次任务没有需要预先读取的网页，或页面尚未读到）'}`,
+    ), value => value);
 
     const parsed = extractJson(raw);
     if (parsed) {

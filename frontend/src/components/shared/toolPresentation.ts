@@ -1,6 +1,7 @@
 import type { ToolCallRecord } from './types';
 
 const actions = new Map(Object.entries({
+  'group.web': '读取', 'group.context': '查阅', 'group.generate': '生成',
   'file.read': '读取', 'file.write': '写入', 'file.present': '交付', 'file.list': '查看目录',
   'file.search': '检索', 'file.parse': '解析', 'file.delete': '删除', 'file.move': '移动',
   'file.copy': '复制', 'file.mkdir': '创建目录', 'capability.search': '检索',
@@ -39,6 +40,8 @@ export function describeCall(call: ToolCallRecord, displayName?: string) {
   const file = name.startsWith('file.') && typeof path === 'string'
     ? path.split(/[\\/]/).filter(Boolean).at(-1) : undefined;
   let target = file;
+  if (name.startsWith('group.') && typeof input.target === 'string') target = input.target;
+  if (name === 'group.generate') target = '成员答复';
   if (verb === '检索' || verb === '搜索') {
     if (typeof input.query === 'string') target = humanize(input.query).slice(0, 100);
   } else if (name === 'capability.load' && Array.isArray(input.names)) {

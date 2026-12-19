@@ -1,3 +1,4 @@
+import { QQSupervisor } from '../im-groups/QQSupervisor.js';
 import {backgroundAutostartEnabled} from '../config/backgroundRuntime.js';
 import { createHash } from 'node:crypto';
 import { resolveLLMCredentials } from '../llm/credentialResolver.js';
@@ -541,8 +542,11 @@ export function createApiRouter(
         personalAgentService,
       })
     : null;
+  const channelTransport = db ? createChannelReplyTransport(db.getConfig.bind(db)) : undefined;
+  const qqSupervisor = messagingEnabled && db && workGroupService && channelTransport
+    ? new QQSupervisor(db, workGroupService, channelTransport) : undefined;
   if (workGroupService) {
-    router.use('/im/groups', createWorkGroupsRouter(workGroupService));
+    router.use('/im/groups', createWorkGroupsRouter(workGroupService, qqSupervisor));
     orchestrator.registerDynamicTool(
       {
         name: 'x.create_work_group',
@@ -706,7 +710,7 @@ export function createApiRouter(
     ]);
   });
 
-  const channelTransport = db ? createChannelReplyTransport(db.getConfig.bind(db)) : undefined;
+
   occurrences = db ? new ScheduledOccurrenceService({
     db, getRuns: () => sharedChatRuns, getSystemPrompt: getSystemPromptForScheduler, sendChannelReply: channelTransport?.send, validateChannelReply: channelTransport?.validate,
     getLLMConfig: getLLMConfigForScheduler, ensureUserMcp: ensureUserMcpForScheduler,
@@ -1224,7 +1228,12 @@ export function createApiRouter(
           saveQQAttachments((await userSandboxManager.getForUser(userId)).sandboxFS, attachments),
       } : {}),
     };
-    setQQMessageHandler((userId, msg) => { void handleQQMessage(qqLoopDeps, userId, msg).catch(() => console.warn('[channel] QQ message not queued')); });
+    setQQMessageHandler((userId, msg) => {
+      void (async () => {
+        if (await qqSupervisor?.handle(userId, msg)) return;
+        await handleQQMessage(qqLoopDeps, userId, msg);
+      })().catch(() => console.warn('[channel] QQ message handling failed'));
+    });
       if(backgroundAutostart)void reconnectQQForConfiguredUsers(db.getConfig.bind(db), async () => [...new Set([...(await db.getUserIdsWithConfigKey('qq_config')), ...(await db.getUserIdsWithConfigKey('qq_accounts_private'))])]);
     }
   }

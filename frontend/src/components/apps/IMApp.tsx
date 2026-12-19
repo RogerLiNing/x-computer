@@ -208,11 +208,11 @@ export function IMApp() {
   const loadAll = useCallback(async () => {
     try {
       const [agentsRes, groupsRes, qqRes] = await Promise.all([
-        api.listAgents(),
+        api.listAgents().catch(() => null),
         api.listWorkGroups().catch(() => ({ groups: [] })),
         api.listQQProfiles().catch(() => null),
       ]);
-      setAgents(Array.isArray(agentsRes.agents) ? agentsRes.agents : []);
+      if (agentsRes) setAgents(Array.isArray(agentsRes.agents) ? agentsRes.agents : []);
       setGroups(Array.isArray(groupsRes.groups) ? groupsRes.groups : []);
       if (qqRes) setProfiles(qqRes.accounts);
     } catch {

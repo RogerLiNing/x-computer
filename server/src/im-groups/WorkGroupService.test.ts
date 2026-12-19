@@ -347,3 +347,23 @@ it('reopens unresolved work, handles conversation, and retries a failed delivery
   offline = false;
   expect((await reply('继续')).status).toBe('completed');
 });
+
+it('keeps calls on the correct member after reload, including shared page reuse', async () => {
+  const db = createFakeDb().db;
+  const service = new WorkGroupService({
+    db, broadcast: vi.fn(),
+    fetchPage: async url => ({ url, text: 'example text' }),
+    llmCall: async () => JSON.stringify({ status: 'done', message: '交付' }),
+  });
+  const group = await service.createGroup('test', { goal: '查看 https://example.com/', awaitSettlement: true });
+  const saved = await service.getGroup('test', group.id);
+  const deliveries = saved!.messages.filter(message => message.type === 'deliverable');
+  expect(deliveries.map(m => m.senderId)).toEqual(['virtual-researcher', 'virtual-builder']);
+  expect(deliveries.map(m => m.stepId)).toEqual(group.plan.map(s => s.id));
+  expect(deliveries.map(m => m.toolCalls?.map(c => c.toolName))).toEqual([
+    ['group.web', 'group.context', 'group.generate'], ['group.context', 'group.generate'],
+  ]);
+  const calls = deliveries.flatMap(m => m.toolCalls ?? []);
+  expect(new Set(calls.map(call => call.id)).size).toBe(calls.length);
+  expect(calls.every(call => call.status === 'completed')).toBe(true);
+});
