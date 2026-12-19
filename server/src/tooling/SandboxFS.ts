@@ -3,6 +3,7 @@ import path from 'path';
 import os from 'os';
 import {constants} from 'node:fs';
 import type { SubscriptionService } from '../subscription/SubscriptionService.js';
+import { enrichListWithTtl, markFileEntered, onPathRenamed } from './ttlFolder.js';
 
 /**
  * SandboxFS — a sandboxed file system that confines all operations to a workspace directory.
@@ -31,6 +32,10 @@ export interface FSEntry {
   /** 创建时间，ISO 字符串精确到秒（部分系统无 birthtime 则与 modified 一致） */
   created: string;
   permissions: string;
+  /** 若为 TTL 安全文件夹，或其位于 TTL 文件夹内，则为存活秒数 */
+  ttlSeconds?: number;
+  /** 位于 TTL 文件夹内的文件：预计自动删除时间（ISO） */
+  expiresAt?: string;
 }
 
 export class SandboxFS {
@@ -181,7 +186,7 @@ export class SandboxFS {
       return a.name.localeCompare(b.name, 'zh-CN');
     });
 
-    return results;
+    return enrichListWithTtl(this, dirPath, results);
   }
 
   async read(filePath: string): Promise<string> {
@@ -224,6 +229,7 @@ export class SandboxFS {
         await fs.appendFile(resolved, '\n' + decoded, 'utf-8');
         const newStat = await fs.stat(resolved);
         this.recordStorageChange(newStat.size - oldSize);
+        await this.trackTtlEntry(filePath);
         return;
       }
     } catch {
@@ -232,6 +238,7 @@ export class SandboxFS {
     await fs.writeFile(resolved, decoded, 'utf-8');
     const newStat = await fs.stat(resolved);
     this.recordStorageChange(newStat.size - oldSize);
+    await this.trackTtlEntry(filePath);
   }
 
   /** 覆写文件内容（不追加）；用于需要整体替换的文件。内容若为 HTML 实体编码则先解码。 */
@@ -252,6 +259,7 @@ export class SandboxFS {
     await fs.writeFile(resolved, decoded, 'utf-8');
     const newStat = await fs.stat(resolved);
     this.recordStorageChange(newStat.size - oldSize);
+    await this.trackTtlEntry(filePath);
   }
 
   /** 写入二进制内容（如图片）到沙箱路径 */
@@ -270,6 +278,7 @@ export class SandboxFS {
     
     await fs.writeFile(resolved, data);
     this.recordStorageChange(data.length - oldSize);
+    await this.trackTtlEntry(filePath);
   }
 
   /** Publish a new version without overwriting an existing file or following its links. */
@@ -281,6 +290,7 @@ export class SandboxFS {
     try { await file.writeFile(data); await file.sync(); }
     finally { await file.close(); }
     this.recordStorageChange(data.length);
+    await this.trackTtlEntry(filePath);
   }
 
   async mkdir(dirPath: string): Promise<void> {
@@ -306,6 +316,20 @@ export class SandboxFS {
     const resolvedOld = await this.resolve(oldPath);
     const resolvedNew = await this.resolve(newPath);
     await fs.rename(resolvedOld, resolvedNew);
+    try {
+      await onPathRenamed(this, oldPath, newPath);
+    } catch {
+      /* TTL 追踪失败不影响移动本身 */
+    }
+  }
+
+  /** 进入 TTL 安全文件夹时登记进入时间（已有记录不重置） */
+  private async trackTtlEntry(filePath: string): Promise<void> {
+    try {
+      await markFileEntered(this, filePath);
+    } catch {
+      /* TTL 追踪失败不影响写入本身 */
+    }
   }
 
   async stat(filePath: string): Promise<{ size: number; modified: string; isDirectory: boolean }> {
