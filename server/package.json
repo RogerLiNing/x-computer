@@ -19,6 +19,7 @@
     "@whiskeysockets/baileys": "^7.0.0-rc.9",
     "@x-computer/shared": "*",
     "@xmldom/xmldom": "0.9.12",
+    "archiver": "^8.0.0",
     "better-sqlite3": "^12.6.2",
     "cors": "^2.8.5",
     "discord.js": "^14.25.1",
@@ -52,6 +53,7 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
+    "@types/archiver": "^8.0.0",
     "@types/better-sqlite3": "^7.6.13",
     "@types/cors": "^2.8.17",
     "@types/dockerode": "^4.0.2",

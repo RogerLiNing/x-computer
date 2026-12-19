@@ -362,12 +362,14 @@ x-computer/
 | GET | /api/fs?path=... | 列出目录，path 需 URL 编码。返回 `{ path, entries }`，每项含 `name, type, size, modified, created, permissions`（modified/created 为 ISO 字符串精确到秒） |
 | GET | /api/fs/read?path=... | 读取文件内容（UTF-8 文本） |
 | GET | /api/fs/read-binary?path=... | 读取二进制文件并原样返回，按扩展名设置 Content-Type（供图片查看器等使用） |
-| GET | /api/fs/download?path=... | 下载文件：读取二进制文件并设置 Content-Disposition 触发浏览器下载 |
 | GET | /api/fs/read-office?path=... | 读取办公文档：docx 返回 `{ type, path, text }`，xlsx 返回 `{ type, path, sheets }`，pptx 返回 `{ type, unsupported, message }` |
 | POST | /api/fs/write-office | Body: `{ path, type: 'docx'|'xlsx', content }`。docx 为 `{ text, title? }`，xlsx 为 `{ sheets: [{ name, rows }] }` |
 | POST | /api/fs/write | Body: `{ path, content }` |
 | POST | /api/fs/write-binary | Body: `{ path, contentBase64 }`，写入二进制到沙箱（如图片） |
-| POST | /api/fs/upload | 上传文件：multipart/form-data，字段名 `file`，可选 `path`（目标路径，默认使用文件名）。返回 `{ success, path, fileName, size }` |
+| POST | /api/fs/upload | 上传文件：multipart/form-data，字段名 `file`，可选 `path`（目标路径，默认使用文件名）。返回 `{ success, path, fileName, size }`。前端可多选/拖拽批量上传 |
+| GET / HEAD | /api/fs/download?path=... | 单文件下载。响应含 `Accept-Ranges: bytes`；带 `Range` 时返回 206 + `Content-Range`，支持断点续传 |
+| POST | /api/fs/archive | Body: `{ paths: string[], fileName? }`。将多选文件/文件夹打成 zip，返回 `{ id, fileName, size, entryCount, expiresAt, downloadPath }`（约 1 小时有效） |
+| GET / HEAD | /api/fs/archive/:id | 下载已打包 zip，同样支持 Range 断点续传 |
 | POST | /api/fs/mkdir | Body: `{ path }` |
 | POST | /api/fs/delete | Body: `{ path }` |
 | POST | /api/fs/rename | Body: `{ oldPath, newPath }` |
