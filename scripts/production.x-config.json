@@ -29,10 +29,10 @@
       }
     ],
     "defaultByModality": {
-      "chat": { "providerId": "Minimax", "modelId": "MiniMax-M2.7-highspeed" },
-      "text": { "providerId": "Minimax", "modelId": "MiniMax-M2.7-highspeed" },
-      "video": { "providerId": "Minimax", "modelId": "MiniMax-M2.7-highspeed" },
-      "image": { "providerId": "Minimax", "modelId": "MiniMax-M2.7-highspeed" },
+      "chat": { "providerId": "Minimax", "modelId": "MiniMax-M4" },
+      "text": { "providerId": "Minimax", "modelId": "MiniMax-M4" },
+      "video": { "providerId": "Minimax", "modelId": "MiniMax-M4" },
+      "image": { "providerId": "Minimax", "modelId": "MiniMax-M4" },
       "image_edit": { "providerId": "Minimax", "modelId": "qwen-image-plus-2026-01-09" },
       "vector": { "providerId": "openrouter", "modelId": "qwen/qwen3-embedding-8b" }
     }

@@ -1,3 +1,4 @@
+import type { Note } from './SupervisorTeam.js';
 import { refresh, describe, needsAttention, version, type Register } from './Chief.js';
 import { accountReader } from '../qq/qqAccounts.js';
 import { randomBytes, createHash } from 'node:crypto';
@@ -64,7 +65,7 @@ export class QQSupervisor {
   private queues = new Map<string, Promise<unknown>>();
 
   constructor(private db: Pick<AppDatabase, 'getConfig'|'setConfig'>,
-    private groups: Pick<WorkGroupService, 'getGroup'|'listGroups'|'answerQQQuestion'|'postUserReply'|'inferQQIntent'|'createGroup'> & Partial<Pick<WorkGroupService,'inspectProject'>>, private transport: Transport) {}
+    private groups: Pick<WorkGroupService, 'getGroup'|'listGroups'|'answerQQQuestion'|'postUserReply'|'inferQQIntent'|'createGroup'> & Partial<Pick<WorkGroupService,'inspectProject'|'coordinate'|'manageNotes'>>, private transport: Transport) {}
 
   private ownerId?:string;
 
@@ -231,6 +232,35 @@ export class QQSupervisor {
       return send('这件事交给哪个群？请回复群名或说明主题。\n'+candidates.map(g=>g.title).join('\n'));
     }
     const seen = [...(bound?.seen ?? []).slice(-63),id];
+    const memoryKey='im_qq_notes_v1_'+peer;
+    const stored=owner && bound ? JSON.parse(await this.db.getConfig(uid,memoryKey) || '[]') : [];
+    const notes:Note[]=Array.isArray(stored) ? stored : [];
+    if (intent.action==='remember'||intent.action==='forget'||intent.action==='recall'||intent.action==='team') {
+      if (!owner || !bound) return send('仅已绑定且在私聊白名单中唯一的本人可使用工作记忆和跨群协作。');
+      if (intent.action==='recall') return send(notes.length ?
+        '已保存的工作约定\n'+notes.map((n,i)=>(i+1)+'. '+n.text).join('\n') : '目前没有保存的工作约定。');
+      if (intent.action!=='team') {
+        const change=await this.groups.manageNotes?.(uid,intent.action,text,notes);
+        if (!change) return send('未修改工作记忆。请说明要长期沿用的非敏感工作偏好或要删除的具体条目。');
+        await this.db.setConfig(uid,memoryKey,JSON.stringify(change.notes));
+        bound.seen=seen;
+        await this.db.setConfig(uid,key,JSON.stringify(bound));
+        return send(change.reply);
+      }
+      if (!this.groups.coordinate) return send('协作暂不可用。');
+      bound.seen=seen;
+      await this.db.setConfig(uid,key,JSON.stringify(bound));
+      const verify=async()=>{
+        await this.transport.validate(uid,address);
+        if ((await this.binding(uid))?.peer!==peer) throw Error('QQ binding changed');
+      };
+      const result=await this.groups.coordinate(uid,text,candidates,notes,verify);
+      if (result.groupId) {
+        bound.recentId=result.groupId;
+        await this.db.setConfig(uid,key,JSON.stringify(bound));
+      }
+      return send(result.reply);
+    }
     if (intent.action==='subscribe'||intent.action==='unsubscribe') {
       if (!bound || !owner || uid!==this.ownerId) return send('仅已配置的主管账号本人可开关主动服务。');
       if (intent.action==='unsubscribe') delete bound.service;
@@ -293,17 +323,17 @@ export class QQSupervisor {
     if (intent.action === 'progress') return send(progress(group));
     const request = intent.resumePending && previous ? previous + '\n补充说明：' + text : text;
     if (intent.action === 'question') {
-      const answer = await this.groups.answerQQQuestion(uid,group.id,request);
+      const answer = await this.groups.answerQQQuestion(uid,group.id,request,notes);
       return send('「'+group.title+'」\n'+answer);
     }
     if (intent.action === 'reply') {
       if (group.status === 'running') return send(progress(group) + '\n执行中，未提交新要求。请待本轮结束后再发。');
-      group = await this.groups.postUserReply(uid, group.id, request, { awaitSettlement: true });
+      group = await this.groups.postUserReply(uid, group.id, request, { awaitSettlement: true, ...(notes.length ? {notes} : {}) });
     }
     if ((await this.binding(uid))?.peer !== peer) return;
     if (group.pendingDecision || group.status === 'running') return send(progress(group));
     const history = [...group.messages].reverse();
-    const answer = (intent.action === 'result' && history.find(m=>m.type==='summary')) ||
+    const answer = (intent.action === 'result' && history.find(m=>m.type==='summary'||m.type==='deliverable')) ||
       history.find(m => m.senderKind === 'supervisor' || m.senderKind === 'system');
     return send('「' + group.title + '」\n' + (answer?.content || progress(group)).replace(/\*\*/g,''));
   }
