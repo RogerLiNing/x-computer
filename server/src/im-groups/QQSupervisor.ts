@@ -1,5 +1,5 @@
 import type { Note } from './SupervisorTeam.js';
-import { refresh, describe, needsAttention, version, type Register } from './Chief.js';
+import { refresh, phases, describe, needsAttention, version, type Register } from './Chief.js';
 import { accountReader } from '../qq/qqAccounts.js';
 import { randomBytes, createHash } from 'node:crypto';
 import type { AppDatabase } from '../db/database.js';
@@ -39,7 +39,7 @@ function buildBrief(groups: WorkGroup[], attention: boolean, records:Register={}
     const detail = g.pendingDecision?.question ||
       (step && step.botName+' · '+step.task) ||
       [...g.messages].reverse().find(m=>m.type==='summary')?.content || g.goal;
-    const body = review && g.status==='completed' ? describe(review)
+    const body = review && g.status==='completed' ? (heading === '主管复核' ? describe(review) : phases[review.phase]+'\n'+clip(review.note,110))
       : labels[g.status]+'\n'+clip(g.pendingDecision?.question || review?.note || detail,110);
     const line = '\n'+(rows.length+1)+'. '+clip(g.title,40)+' · '+body;
     if (text.length + line.length > 1500) break;
@@ -92,60 +92,88 @@ export class QQSupervisor {
 
   tick(uid:string,now=Date.now()) {
     return this.enqueue(uid,async()=>{
-      const link=await this.binding(uid);
-      if (!link?.service) return;
-      const service=link.service;
-      const {address,qqId,records}=service;
-      const cfg=JSON.parse(await accountReader(this.db.getConfig.bind(this.db),qqId || '')(uid,'qq_config') || 'null');
-      if (cfg?.dmPolicy!=='allowlist'||cfg.allowFrom?.length!==1||cfg.allowFrom[0]!==address.target ||
-        address.channel!=='qq'||address.targetType!=='private'||
-        hash(JSON.stringify([address.accountId,qqId,address.target,address.configDigest]))!==link.peer) return;
-      const local=new Date(now+8*3600000).toISOString();
-      const day=local.slice(0,10);
-      const hour=Number(local.slice(11,13));
-      const morning=hour>=8 && hour<12 && service.day!==day;
-      const groups=await this.groups.listGroups(uid);
-      if (!groups.length) return;
-      const changed=groups.some(g=>g.status!=='running' &&
-        (records[g.id]?.version!==version(g)||records[g.id]?.due<=now));
-      const daytime=hour>=8 && hour<21;
-      const pending=groups.some(g=>records[g.id]?.pending && !records[g.id]?.notified);
-      if (!morning && !changed && !(daytime && pending)) return;
-      await this.transport.validate(uid,address);
-      const next=await this.assess(uid,groups,link,now);
-      const fresh=await this.groups.listGroups(uid);
-      if (fresh.length!==groups.length || fresh.some(g=>!groups.some(old=>old.id===g.id && version(old)===version(g)))) return;
-      const reminders=groups.filter(g=>{
-        const row=next[g.id];
-        if (!row || row.notified) return false;
-
-        return g.status==='failed'||g.status==='waiting_user'||needsAttention(row.assessment)||
-          (row.pending && row.assessment.phase==='ongoing');
-      });
-      service.records=next;
-      for (const group of reminders) next[group.id].pending=true;
-      let message='';
-      if (morning || (daytime && reminders.length)) {
-        const brief=buildBrief(morning ? groups : reminders,false,next,morning?'主管晨报 · '+day:'主管跟进');
-        link.brief={rows:brief.rows,until:now+300000};
-        for (const row of brief.rows) if (next[row.id]) {
-          next[row.id].notified=true;
-          next[row.id].pending=false;
-        }
-        if (morning) service.day=day;
-        message=brief.text;
-      }
-      // Claim before sending, including across restarts with ambiguous receipts.
-      await this.db.setConfig(uid,key,JSON.stringify(link));
-      if (message) {
-        await this.transport.validate(uid,address);
-        if (!await this.transport.send(uid,address,message)) throw Error('QQ 回执未确认');
+      for (const link of await this.bindings(uid)) {
+        if (!link.service) continue;
+        try { await this.tickBinding(uid,link,now); }
+        catch { console.warn('[QQ] 单个主管订阅巡查失败'); }
       }
     });
   }
 
-  private async binding(uid: string): Promise<Binding | null> {
-    return JSON.parse(await this.db.getConfig(uid, key) || 'null');
+  private async tickBinding(uid:string,link:Binding,now:number) {
+    if (!link.service) return;
+    const service=link.service;
+    const {address,qqId,records}=service;
+    const cfg=JSON.parse(await accountReader(this.db.getConfig.bind(this.db),qqId || '')(uid,'qq_config') || 'null');
+    if (cfg?.dmPolicy!=='allowlist'||cfg.allowFrom?.length!==1||cfg.allowFrom[0]!==address.target ||
+      address.channel!=='qq'||address.targetType!=='private'||
+      hash(JSON.stringify([address.accountId,qqId,address.target,address.configDigest]))!==link.peer) return;
+    const local=new Date(now+8*3600000).toISOString();
+    const day=local.slice(0,10);
+    const hour=Number(local.slice(11,13));
+    const morning=hour>=8 && hour<12 && service.day!==day;
+    const groups=await this.groups.listGroups(uid);
+    if (!groups.length) return;
+    const changed=groups.some(g=>g.status!=='running' &&
+      (records[g.id]?.version!==version(g)||records[g.id]?.due<=now));
+    const daytime=hour>=8 && hour<21;
+    const pending=groups.some(g=>records[g.id]?.pending && !records[g.id]?.notified);
+    if (!morning && !changed && !(daytime && pending)) return;
+    await this.transport.validate(uid,address);
+    const next=await this.assess(uid,groups,link,now);
+    const fresh=await this.groups.listGroups(uid);
+    if (fresh.length!==groups.length || fresh.some(g=>!groups.some(old=>old.id===g.id && version(old)===version(g)))) return;
+    const reminders=groups.filter(g=>{
+      const row=next[g.id];
+      if (!row || row.notified) return false;
+
+      return g.status==='failed'||g.status==='waiting_user'||needsAttention(row.assessment)||
+        (row.pending && row.assessment.phase==='ongoing');
+    });
+    service.records=next;
+    for (const group of reminders) next[group.id].pending=true;
+    let message='';
+    if (morning || (daytime && reminders.length)) {
+      const brief=buildBrief(morning ? groups : reminders,false,next,morning?'主管晨报 · '+day:'主管跟进');
+      link.brief={rows:brief.rows,until:now+300000};
+      for (const row of brief.rows) if (next[row.id]) {
+        next[row.id].notified=true;
+        next[row.id].pending=false;
+      }
+      if (morning) service.day=day;
+      message=brief.text;
+    }
+    // Claim before sending, including across restarts with ambiguous receipts.
+    await this.save(uid,link);
+    if (message) {
+      await this.transport.validate(uid,address);
+      if (!await this.transport.send(uid,address,message)) throw Error('QQ 回执未确认');
+    }
+  }
+
+  // Reads accept the legacy single record. Writes are serialized per uid by enqueue.
+  private async bindings(uid:string):Promise<Binding[]> {
+    const data=JSON.parse(await this.db.getConfig(uid,key) || 'null');
+    if (data===null) return [];
+    if (data.version===2 && Array.isArray(data.bindings)) return data.bindings;
+    if (typeof data.peer==='string' && Array.isArray(data.seen)) return [data];
+    throw Error('未知主管绑定格式，拒绝覆盖');
+  }
+
+  private async binding(uid:string,peer:string) {
+    return (await this.bindings(uid)).find(b=>b.peer===peer);
+  }
+
+  private async save(uid:string,link:Binding) {
+    const entries=await this.bindings(uid);
+    const bindings=entries.filter(b=>b.peer!==link.peer);
+    bindings.push(link);
+    await this.db.setConfig(uid,key,JSON.stringify({version:2,bindings}));
+  }
+
+  private async switchGroup(uid:string,peer:string,groupId:string,id:string) {
+    const existing=await this.binding(uid,peer);
+    await this.save(uid,{groupId,peer,seen:[...(existing?.seen??[]).slice(-63),id],service:existing?.service});
   }
 
   async issue(uid: string, groupId: string) {
@@ -159,9 +187,11 @@ export class QQSupervisor {
     return this.enqueue(uid, () => this.clear(uid, groupId));
   }
 
-  private async clear(uid: string, groupId: string) {
-    if (this.codes.get(uid)?.groupId === groupId) this.codes.delete(uid);
-    if ((await this.binding(uid))?.groupId === groupId) await this.db.setConfig(uid, key, 'null');
+  private async clear(uid: string, groupId: string, peer?:string) {
+    if (!peer && this.codes.get(uid)?.groupId === groupId) this.codes.delete(uid);
+    const all=await this.bindings(uid);
+    const bindings=all.filter(b=>b.groupId!==groupId || (peer!==undefined && b.peer!==peer));
+    if (bindings.length!==all.length) await this.db.setConfig(uid,key,JSON.stringify({version:2,bindings}));
   }
 
   async handle(uid: string, msg: QQMessagePayload): Promise<boolean> {
@@ -202,15 +232,15 @@ export class QQSupervisor {
       this.codes.delete(uid);
       const group = await this.groups.getGroup(uid, pending.groupId);
       if (!group) return send('项目群已不存在。');
-      await this.db.setConfig(uid, key, JSON.stringify({ groupId: group.id, peer, seen: [id] }));
+      await this.switchGroup(uid,peer,group.id,id);
       return send('已绑定「' + group.title + '」。可以直接问各群进展、待办事项，或描述要交办的工作。发送“主管 解绑”退出。');
     }
-    const link = await this.binding(uid);
+    const link = await this.binding(uid,peer);
     const bound = link?.peer === peer ? link : null;
     if (bound?.seen.includes(id)) return;
     if (text === '主管 解绑' && bound) {
       this.pending.delete(uid + ':' + peer);
-      await this.clear(uid,bound.groupId);
+      await this.clear(uid,bound.groupId,peer);
       return send('已解除主管绑定。');
     }
     const cfg = JSON.parse(await accountReader(this.db.getConfig.bind(this.db),msg.qqId || '')(uid,'qq_config') || 'null');
@@ -244,29 +274,33 @@ export class QQSupervisor {
         if (!change) return send('未修改工作记忆。请说明要长期沿用的非敏感工作偏好或要删除的具体条目。');
         await this.db.setConfig(uid,memoryKey,JSON.stringify(change.notes));
         bound.seen=seen;
-        await this.db.setConfig(uid,key,JSON.stringify(bound));
+        await this.save(uid,bound);
         return send(change.reply);
       }
       if (!this.groups.coordinate) return send('协作暂不可用。');
       bound.seen=seen;
-      await this.db.setConfig(uid,key,JSON.stringify(bound));
+      await this.save(uid,bound);
       const verify=async()=>{
         await this.transport.validate(uid,address);
-        if ((await this.binding(uid))?.peer!==peer) throw Error('QQ binding changed');
+        if ((await this.binding(uid,peer))?.peer!==peer) throw Error('QQ binding changed');
       };
       const result=await this.groups.coordinate(uid,text,candidates,notes,verify);
       if (result.groupId) {
         bound.recentId=result.groupId;
-        await this.db.setConfig(uid,key,JSON.stringify(bound));
+        await this.save(uid,bound);
       }
       return send(result.reply);
+    }
+    if (intent.action==='subscription_status') {
+      if (!owner || !bound?.service || uid!==this.ownerId) return send('当前机器人未开启主管晨报和主动跟进。');
+      return send('当前机器人已开启主管晨报和主动跟进。北京时间每天 08:00 发送晨报，08:00 至 21:00 有需要处理的变化时提醒。');
     }
     if (intent.action==='subscribe'||intent.action==='unsubscribe') {
       if (!bound || !owner || uid!==this.ownerId) return send('仅已配置的主管账号本人可开关主动服务。');
       if (intent.action==='unsubscribe') delete bound.service;
       else bound.service ??= {address,qqId:msg.qqId,records:{}};
       bound.seen=seen;
-      await this.db.setConfig(uid,key,JSON.stringify(bound));
+      await this.save(uid,bound);
       return send(bound.service ? '已开启主管跟进和每日晨报。北京时间每天 8 点汇报，白天有需要处理的变化再提醒。' : '已停止主管主动跟进和晨报。');
     }
     if (intent.action === 'brief'||intent.action==='audit'||intent.action==='morning') {
@@ -284,7 +318,7 @@ export class QQSupervisor {
       }
       bound.brief = { rows: brief.rows, until: Date.now()+300000 };
       bound.seen = seen;
-      await this.db.setConfig(uid,key,JSON.stringify(bound));
+      await this.save(uid,bound);
       return;
     }
     if (intent.action === 'create') {
@@ -295,7 +329,7 @@ export class QQSupervisor {
         const group = await this.groups.createGroup(uid,{title:intent.title,goal:text,qqTeam:intent.team,
           awaitSettlement:true,onCreated:async g=>{
             created = true;
-            await this.db.setConfig(uid,key,JSON.stringify({groupId:g.id,peer,seen,service:bound?.service}));
+            await this.switchGroup(uid,peer,g.id,id);
             this.codes.delete(uid);
             await send('已创建并切换到 IM 群「'+g.title+'」\nX 主管正在组织协作：\n'+
               g.plan.map(s=>s.botName+' · '+s.task).join('\n')).catch(()=>console.warn('[QQ] group receipt unavailable'));
@@ -318,23 +352,23 @@ export class QQSupervisor {
     }
     bound.recentId = current.id;
     bound.seen = seen;
-    await this.db.setConfig(uid,key,JSON.stringify(bound));
+    await this.save(uid,bound);
     let group = current;
     if (intent.action === 'progress') return send(progress(group));
     const request = intent.resumePending && previous ? previous + '\n补充说明：' + text : text;
     if (intent.action === 'question') {
       const answer = await this.groups.answerQQQuestion(uid,group.id,request,notes);
-      return send('「'+group.title+'」\n'+answer);
+      return send(answer);
     }
     if (intent.action === 'reply') {
       if (group.status === 'running') return send(progress(group) + '\n执行中，未提交新要求。请待本轮结束后再发。');
       group = await this.groups.postUserReply(uid, group.id, request, { awaitSettlement: true, ...(notes.length ? {notes} : {}) });
     }
-    if ((await this.binding(uid))?.peer !== peer) return;
+    if ((await this.binding(uid,peer))?.peer !== peer) return;
     if (group.pendingDecision || group.status === 'running') return send(progress(group));
     const history = [...group.messages].reverse();
     const answer = (intent.action === 'result' && history.find(m=>m.type==='summary'||m.type==='deliverable')) ||
       history.find(m => m.senderKind === 'supervisor' || m.senderKind === 'system');
-    return send('「' + group.title + '」\n' + (answer?.content || progress(group)).replace(/\*\*/g,''));
+    return send((intent.action === 'result' ? '「' + group.title + '」\n' : '') + (answer?.content || progress(group)).replace(/\*\*/g,''));
   }
 }

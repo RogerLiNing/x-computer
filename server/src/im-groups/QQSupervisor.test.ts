@@ -88,3 +88,53 @@ it('separates unanswered requests from completed work and ignores obsolete plans
   expect(evidence(group)).toContain('补充报告');
   expect(evidence(group,'当前草稿')).toContain('旧缺口');
 });
+
+it('preserves a legacy subscription when another bot creates a group, re-pairs and unbinds',async()=>{
+  vi.useFakeTimers();
+  try {
+    const storage=new Map<string,string>();
+    const config={dmPolicy:'allowlist',allowFrom:['me']};
+    storage.set('qq_config',JSON.stringify(config));
+    storage.set('qq_accounts_private',JSON.stringify([{...config,appId:'life'}]));
+    const db={getConfig:async (_:string,k:string)=>storage.get(k),setConfig:async (_:string,k:string,v:string)=>{storage.set(k,v)}};
+    const key='im_qq_supervisor_v1';
+    const group={id:'g',title:'群',status:'completed',plan:[],messages:[]} as unknown as WorkGroup;
+    const inferQQIntent=vi.fn().mockResolvedValueOnce({action:'subscribe'}).mockResolvedValueOnce({action:'create'})
+      .mockResolvedValue({action:'subscription_status'});
+    const createGroup=vi.fn(async (_:string,options:{onCreated:(g:WorkGroup)=>Promise<void>})=>{
+      await options.onCreated(group);
+      return group;
+    });
+    const send=vi.fn(async(_u:string,_a:unknown,_m:string)=>true);
+    const make=()=>{
+      const bridge=new QQSupervisor(db,{getGroup:async()=>group,listGroups:async()=>[group],inferQQIntent,
+        createGroup: createGroup as unknown as import('./WorkGroupService.js').WorkGroupService['createGroup'],
+        inspectProject:vi.fn().mockResolvedValue({phase:'closed',verdict:'pass',note:'完成',hours:24}),
+        answerQQQuestion:vi.fn(),postUserReply:vi.fn()},{validate:async()=>{},send});
+      bridge.start('u');
+      return bridge;
+    };
+    let bridge=make();
+    const receive=(text:string,qqId?:string)=>bridge.handle('u',{text,qqId,fromId:'me',chatId:'me',messageId:text,
+      messageType:'private',origin:{accountId:qqId||'primary',configDigest:'digest'}} as QQMessagePayload);
+    await receive(await bridge.issue('u','g'),'life');
+    await receive('启用','life');
+    const legacy=JSON.parse(storage.get(key)!).bindings[0];
+    expect(legacy.service).toBeDefined();
+    storage.set(key,JSON.stringify(legacy));
+    await receive('建群');
+    expect(JSON.parse(storage.get(key)!).bindings).toHaveLength(2);
+    await receive('查询');
+    expect(send.mock.calls.at(-1)?.[2]).toContain('未开启');
+    await receive(await bridge.issue('u','g'),'life');
+    await receive('主管 解绑');
+    bridge=make();
+    await receive('查询','life');
+    expect(send.mock.calls.at(-1)?.[2]).toContain('已开启');
+    send.mockClear();
+    await bridge.tick('u',Date.parse('2026-12-21T08:00:00+08:00'));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][1]).toMatchObject({accountId:'life'});
+    expect(send.mock.calls[0][2]).toContain('晨报');
+  } finally {vi.clearAllTimers();vi.useRealTimers();}
+});

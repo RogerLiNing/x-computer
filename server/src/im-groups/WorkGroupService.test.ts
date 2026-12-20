@@ -462,12 +462,12 @@ it('keeps QQ brief references stable and rejects changed decisions and invisible
   expect(post).not.toHaveBeenCalled();
 });
 
-it('recovers one empty generation and independently rechecks a corrected report',async()=>{
+it.each([null, '{"status":"done","message":"截断', '{"status":"done","message":"【报告信息】…【意见】…"}'])('recovers invalid generation %s and rechecks privately',async invalid=>{
   const {db}=createFakeDb();
   let generation=0, reviews=0;
   const service=new WorkGroupService({db,broadcast:vi.fn(),llmCall:async ({systemPrompt})=>{
     if (systemPrompt.includes('正在给群里的 Bot 团队分工')) return '{"steps":[{"botId":"virtual-builder","task":"拟方案"}]}';
-    if (systemPrompt.includes('多人协作群')) return ++generation===1 ? null : '{"status":"done","message":"群内接龙"}';
+    if (systemPrompt.includes('多人协作群')) return ++generation===1 ? invalid : '{"status":"done","message":"群内接龙"}';
     if (systemPrompt.includes('独立验收员')) return JSON.stringify({phase:'input',verdict:'pass',note:'等待反馈',hours:3,
       ...(++reviews===1 ? {phase:'ongoing',verdict:'revise',note:'补上互动方式'}:{})});
     if (systemPrompt.includes('交付修订员')) return '修订稿：群内接龙';
@@ -476,6 +476,6 @@ it('recovers one empty generation and independently rechecks a corrected report'
   const g=await service.createGroup('u',{goal:'拟方案',awaitSettlement:true});
   expect(g.plan[0].toolCalls?.filter(c=>c.toolName==='group.generate').map(c=>c.status)).toEqual(['failed','completed']);
   expect(reviews).toBe(2);
-  expect(g.messages.at(-1)?.content).toContain('待你补充 · 验收通过');
+  expect(g.messages.at(-1)?.content).not.toContain('验收通过');
   expect(g.messages.at(-1)?.content).toContain('修订稿');
 });
