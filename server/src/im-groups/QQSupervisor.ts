@@ -295,10 +295,29 @@ export class QQSupervisor {
       if (!owner || !bound?.service || uid!==this.ownerId) return send('当前机器人未开启主管晨报和主动跟进。');
       return send('当前机器人已开启主管晨报和主动跟进。北京时间每天 08:00 发送晨报，08:00 至 21:00 有需要处理的变化时提醒。');
     }
-    if (intent.action==='subscribe'||intent.action==='unsubscribe') {
+    if (intent.action==='subscribe'||intent.action==='unsubscribe'||intent.action==='move_subscription') {
       if (!bound || !owner || uid!==this.ownerId) return send('仅已配置的主管账号本人可开关主动服务。');
       if (intent.action==='unsubscribe') delete bound.service;
-      else bound.service ??= {address,qqId:msg.qqId,records:{}};
+      else {
+        const bindings = await this.bindings(uid);
+        const others = bindings.filter(b => b.peer !== peer && b.service);
+        if (others.length && intent.action !== 'move_subscription')
+          return send('另一个机器人已经在发晨报和主动跟进了。为避免重复，这里没有开启。需要的话，可以让我把订阅迁到这里。');
+        if (intent.action === 'move_subscription') {
+          if (!others.length) return send(bound.service ? '已经只有这里在接收晨报和主动跟进了。' : '没有找到可迁移的订阅，设置未变。');
+          if (others.length !== 1 || bound.service) return send('有多份订阅，暂时无法确定要迁移哪一份，设置未变。');
+          const source = others[0];
+          const target = bindings.find(b => b.peer === peer);
+          if (!target || !source.service) return send('绑定已变化，设置未变。');
+          // Preserve claimed reminders and morning day, never reuse the other bot's address.
+          target.service = { ...source.service, address, qqId: msg.qqId };
+          target.seen = seen;
+          delete source.service;
+          await this.db.setConfig(uid,key,JSON.stringify({version:2,bindings}));
+          return send('迁好了，晨报和主动跟进以后只发到这里。原来的机器人已停止这两项推送。');
+        }
+        bound.service ??= {address,qqId:msg.qqId,records:{}};
+      }
       bound.seen=seen;
       await this.save(uid,bound);
       return send(bound.service ? '已开启主管跟进和每日晨报。北京时间每天 8 点汇报，白天有需要处理的变化再提醒。' : '已停止主管主动跟进和晨报。');

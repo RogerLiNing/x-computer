@@ -135,6 +135,22 @@ it('preserves a legacy subscription when another bot creates a group, re-pairs a
     await bridge.tick('u',Date.parse('2026-12-21T08:00:00+08:00'));
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][1]).toMatchObject({accountId:'life'});
+    const previous = JSON.parse(storage.get(key)!).bindings[0].service;
+    await receive(await bridge.issue('u','g'));
+    inferQQIntent.mockResolvedValueOnce({action:'subscribe'}).mockResolvedValueOnce({action:'move_subscription'});
+    await receive('也开通');
+    expect(send.mock.calls.at(-1)?.[2]).toContain('避免重复');
+    await receive('迁到这里');
+    const active = JSON.parse(storage.get(key)!).bindings.filter((b:{service?:unknown})=>b.service);
+    expect(active).toHaveLength(1);
+    expect(active[0].service).toEqual({...previous,qqId:undefined,address:{...previous.address,accountId:'primary'}});
+    bridge=make();
+    send.mockClear();
+    await bridge.tick('u',Date.parse('2026-12-21T08:01:00+08:00'));
+    expect(send).not.toHaveBeenCalled();
+    await bridge.tick('u',Date.parse('2026-12-22T08:00:00+08:00'));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][1]).toMatchObject({accountId:'primary'});
     expect(send.mock.calls[0][2]).toContain('晨报');
   } finally {vi.clearAllTimers();vi.useRealTimers();}
 });
