@@ -156,11 +156,12 @@ export class SubscriptionService {
    * 获取用户配额限制
    */
   async getQuotaLimits(userId: string): Promise<QuotaLimits> {
+    const unlimited = !!userId && userId !== 'anonymous' && userId === process.env.AI_UNLIMITED_USER_ID;
     const subscription = await this.getUserSubscription(userId);
     
     if (!subscription) {
       return {
-        aiCallsLimit: 100,
+        aiCallsLimit: unlimited ? Infinity : 100,
         storageLimit: 100 * 1024 * 1024, // 100MB
         concurrentTasksLimit: 1,
       };
@@ -173,14 +174,14 @@ export class SubscriptionService {
     
     if (!plan) {
       return {
-        aiCallsLimit: 100,
+        aiCallsLimit: unlimited ? Infinity : 100,
         storageLimit: 100 * 1024 * 1024,
         concurrentTasksLimit: 1,
       };
     }
 
     return {
-      aiCallsLimit: plan.ai_calls_limit === -1 ? Infinity : plan.ai_calls_limit,
+      aiCallsLimit: unlimited || plan.ai_calls_limit === -1 ? Infinity : plan.ai_calls_limit,
       storageLimit: plan.storage_limit === -1 ? Infinity : plan.storage_limit,
       concurrentTasksLimit: plan.concurrent_tasks_limit === -1 ? Infinity : plan.concurrent_tasks_limit,
     };

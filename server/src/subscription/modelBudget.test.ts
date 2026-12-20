@@ -122,3 +122,14 @@ describe('outbound model attempt budget',()=>{
   }finally{f.close();}
  });
 });
+
+it('only exempts the configured account from model call limits', async () => {
+  const f = await fixture();
+  try {
+    vi.stubEnv('AI_UNLIMITED_USER_ID','alice');
+    const service = new SubscriptionService(f.db);
+    const normal = await service.getQuotaLimits('bob');
+    expect(normal.aiCallsLimit).toBe(100);
+    expect(await service.getQuotaLimits('alice')).toEqual({...normal,aiCallsLimit:Infinity});
+  } finally { vi.unstubAllEnvs(); f.close(); }
+});

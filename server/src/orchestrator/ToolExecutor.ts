@@ -68,6 +68,7 @@ import { reminderDefinition,createReminderHandler } from './tools/reminder.js';
 import { spaceToolDefinitions, createSpaceHandlers } from './tools/space.js';
 import { withSpaceFolders } from '../spaces/SpaceAwareFS.js';
 import { grepDefinition, createGrepHandler } from './tools/grep.js';
+import { webFetchDefinition, webFetch } from './tools/webFetch.js';
 import { webSearchDefinition, createWebSearchHandler } from './tools/webSearch.js';
 import { httpRequestDefinition, createHttpRequestHandler } from './tools/httpRequest.js';
 import { assertPublicHttpUrl, safeFetch } from '../security/ssrf.js';
@@ -1683,6 +1684,7 @@ export class ToolExecutor {
       if (handler) this.register(def, handler);
     }
     this.register(grepDefinition, createGrepHandler(deps));
+    this.register(webFetchDefinition, webFetch);
     this.register(webSearchDefinition, createWebSearchHandler(deps));
     this.register(httpRequestDefinition, createHttpRequestHandler(deps));
     this.register(htmlParserDefinition, createHtmlParserHandler(deps));

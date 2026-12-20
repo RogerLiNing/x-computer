@@ -5,7 +5,7 @@ describe('channelRunPolicy', () => {
   it('私聊是机器人主人本人，可以用空间和记忆工具', () => {
     const policy = channelRunPolicy({ channel: 'qq', targetType: 'private' });
     expect(policy.allowedToolNames).toEqual(CHANNEL_OWNER_TOOLS);
-    expect(policy.allowedToolNames).toEqual(expect.arrayContaining(['x.space_create', 'x.space_join', 'memory_search', 'file.write', 'file.list']));
+    expect(policy.allowedToolNames).toEqual(expect.arrayContaining(['web_fetch', 'web_search', 'x.space_create', 'x.space_join', 'memory_search', 'file.write', 'file.list']));
     expect(policy.systemPrompt).toContain('工具');
     expect(policy.systemPrompt).not.toContain('无权');
   });
@@ -28,7 +28,7 @@ describe('channelRunPolicy', () => {
 
   it('私聊也不开放高风险工具', () => {
     const tools = channelRunPolicy({ channel: 'qq', targetType: 'private' }).allowedToolNames;
-    for (const risky of ['shell.run', 'node.exec', 'x.send_qq', 'x.send_email', 'capability.load', 'x.schedule_reminder']) {
+    for (const risky of ['http_request', 'shell.run', 'node.exec', 'x.send_qq', 'x.send_email', 'capability.load', 'x.schedule_reminder']) {
       expect(tools).not.toContain(risky);
     }
   });

@@ -538,7 +538,7 @@ export class AgentOrchestrator extends EventEmitter {
     '上一轮你没有返回任何内容。请直接回答用户，或调用本轮已提供的工具继续；不要调用没有提供给你的工具。';
   private static readonly EMPTY_REPLY_MESSAGE =
     '模型这一轮没有给出回复，任务没有完成。可以点「重试」，或换个说法再交办一次。';
-  private static readonly ON_DEMAND_BASE_TOOLS = ['x.ask_user', 'capability.search', 'web_search', 'http_request', 'html_parse', 'json_parse', 'capability.load'];
+  private static readonly ON_DEMAND_BASE_TOOLS = ['x.ask_user', 'capability.search', 'web_search', 'web_fetch', 'http_request', 'html_parse', 'json_parse', 'capability.load'];
 
   /**
    * 聊天 Agent 循环：带工具的对话，后端执行工具并循环直至模型不再调用工具，返回最终回复。
