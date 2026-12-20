@@ -87,6 +87,7 @@ export interface PendingUserDecision {
 }
 
 export interface WorkGroup {
+  qqPrivate?: boolean;
   id: string;
   userId: string;
   title: string;

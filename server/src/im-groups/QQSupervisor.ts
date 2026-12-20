@@ -1,3 +1,4 @@
+import { accountReader } from '../qq/qqAccounts.js';
 import { randomBytes, createHash } from 'node:crypto';
 import type { AppDatabase } from '../db/database.js';
 import type { ChannelReplyAddress } from '../scheduler/ScheduledOccurrenceService.js';
@@ -21,10 +22,10 @@ function progress(g: WorkGroup) {
 
 export class QQSupervisor {
   private codes = new Map<string, { groupId: string; code: string; until: number }>();
-  private queues = new Map<string, Promise<void>>();
+  private queues = new Map<string, Promise<unknown>>();
 
   constructor(private db: Pick<AppDatabase, 'getConfig'|'setConfig'>,
-    private groups: Pick<WorkGroupService, 'getGroup'|'postUserReply'>, private transport: Transport) {}
+    private groups: Pick<WorkGroupService, 'getGroup'|'postUserReply'|'inferQQIntent'|'createGroup'>, private transport: Transport) {}
 
   private async binding(uid: string): Promise<Binding | null> {
     return JSON.parse(await this.db.getConfig(uid, key) || 'null');
@@ -46,20 +47,20 @@ export class QQSupervisor {
     if ((await this.binding(uid))?.groupId === groupId) await this.db.setConfig(uid, key, 'null');
   }
 
-  // Only explicit private commands are consumed. Never pass a pairing secret to chat history.
-  handle(uid: string, msg: QQMessagePayload): Promise<boolean> {
+  async handle(uid: string, msg: QQMessagePayload): Promise<boolean> {
     const text = msg.text.trim();
-    if (!/^主管(?:绑定|[：:\s]|$)/.test(text)) return Promise.resolve(false);
+    const pairing = text.startsWith('主管绑定');
     if (msg.messageType !== 'private') {
       if (this.codes.get(uid)?.code === text.slice(4).trim()) this.codes.delete(uid);
-      return Promise.resolve(text.startsWith('主管绑定'));
+      return pairing;
     }
-    return this.enqueue(uid, () => this.process(uid, msg, text)).then(() => true);
+    if (!pairing && msg.attachments?.length) return false;
+    return (await this.enqueue(uid, () => this.process(uid,msg,text))) !== false;
   }
 
-  private enqueue(uid: string, run: () => Promise<void>) {
+  private enqueue<T>(uid: string, run: () => Promise<T>) {
     const job = (this.queues.get(uid) ?? Promise.resolve()).then(run);
-    const tail = job.catch(() => {});
+    const tail = job.then(() => {}, () => {});
     this.queues.set(uid, tail);
     return job.finally(() => {
       if (this.queues.get(uid) === tail) this.queues.delete(uid);
@@ -88,21 +89,50 @@ export class QQSupervisor {
       return send('已绑定「' + group.title + '」。发送“主管 进度”“主管 结果”或“主管 你的要求”。发送“主管 解绑”退出。');
     }
     const link = await this.binding(uid);
-    if (!link || link.peer !== peer) return send('请先在项目群点击「QQ 主管」，用此机器人私聊绑定。');
-    if (link.seen.includes(id)) return;
-    link.seen = [...link.seen.slice(-63), id];
-    await this.db.setConfig(uid, key, JSON.stringify(link));
-    const command = text.slice(2).replace(/^[：:\s]+/, '');
-    if (command === '解绑') {
-      await this.clear(uid, link.groupId);
+    const bound = link?.peer === peer ? link : null;
+    if (bound?.seen.includes(id)) return;
+    if (text === '主管 解绑' && bound) {
+      await this.clear(uid,bound.groupId);
       return send('已解除主管绑定。');
     }
-    let group = await this.groups.getGroup(uid, link.groupId);
-    if (!group) return send('项目群已不存在，请重新绑定。');
-    if (!command || command === '进度') return send(progress(group));
-    if (command !== '结果') {
+    const cfg = JSON.parse(await accountReader(this.db.getConfig.bind(this.db),msg.qqId || '')(uid,'qq_config') || 'null');
+    const owner = cfg?.dmPolicy === 'allowlist' && cfg.allowFrom?.length === 1 && cfg.allowFrom[0] === msg.fromId;
+    if (!owner && !bound) return false;
+    const current = bound ? await this.groups.getGroup(uid,bound.groupId) : null;
+    const intent = await this.groups.inferQQIntent(uid,text,current);
+    if (!intent) return send('暂时无法确认你的意图，未执行操作，请稍后重试。');
+    if (intent.action === 'chat') return false;
+    if (intent.action === 'clarify') return send('你想组建 AI 协作群，还是创建共享文件空间？');
+    const seen = [...(bound?.seen ?? []).slice(-63),id];
+    if (intent.action === 'create') {
+      if (!owner) return send('请先将此机器人私聊白名单设为仅你本人。');
+      let created = false;
+      try {
+        await this.transport.validate(uid,address);
+        const group = await this.groups.createGroup(uid,{title:intent.title,goal:text,qqTeam:intent.team,
+          awaitSettlement:true,onCreated:async g=>{
+            created = true;
+            await this.db.setConfig(uid,key,JSON.stringify({groupId:g.id,peer,seen}));
+            this.codes.delete(uid);
+            await send('已创建并切换到 IM 群「'+g.title+'」\nX 主管正在组织协作：\n'+
+              g.plan.map(s=>s.botName+' · '+s.task).join('\n')).catch(()=>console.warn('[QQ] group receipt unavailable'));
+          }});
+        if (group.status !== 'completed') return send(progress(group));
+        const summary = [...group.messages].reverse().find(m=>m.type==='summary');
+        return send('「'+group.title+'」协作完成\n'+group.plan.map(s=>'✓ '+s.botName).join('  ')+
+          '\n'+(summary?.content || progress(group)).replace(/\*\*/g,''));
+      } catch {
+        return send(created ? '群已创建，协作中断，请查看 IM 群进度。' : '暂时无法确认建群结果，请在 IM 项目群中核对。');
+      }
+    }
+    if (!bound || !current) return send('请先在项目群点击「QQ 主管」，用此机器人私聊绑定。');
+    bound.seen = seen;
+    await this.db.setConfig(uid,key,JSON.stringify(bound));
+    let group = current;
+    if (intent.action === 'progress') return send(progress(group));
+    if (intent.action === 'reply') {
       if (group.status === 'running') return send(progress(group) + '\n执行中，未提交新要求。请待本轮结束后再发。');
-      group = await this.groups.postUserReply(uid, group.id, command, { awaitSettlement: true });
+      group = await this.groups.postUserReply(uid, group.id, text, { awaitSettlement: true });
     }
     if ((await this.binding(uid))?.peer !== peer) return;
     if (group.pendingDecision || group.status === 'running') return send(progress(group));

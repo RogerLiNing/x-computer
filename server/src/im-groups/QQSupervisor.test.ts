@@ -10,8 +10,9 @@ it('restricts project access to a paired private peer and handles retries once',
   const postUserReply = vi.fn(async () => group);
   const send = vi.fn(async (_uid: string, _address: unknown, text: string) => !!text);
   const bridge = new QQSupervisor({
-    getConfig: async () => binding, setConfig: async (_, __, value) => { binding = value; },
-  }, { getGroup: async () => group, postUserReply }, { validate: async () => {}, send });
+    getConfig: async (_,k) => k === 'qq_config' ? JSON.stringify({dmPolicy:'allowlist',allowFrom:['me']}) : binding, setConfig: async (_, __, value) => { binding = value; },
+  }, { getGroup: async () => group, postUserReply, createGroup:vi.fn(),
+    inferQQIntent:async (_,text)=>({action:text==='你好'?'chat':text==='主管 复查'?'reply':text==='主管 结果'?'result':'progress'}) }, { validate: async () => {}, send });
   const receive = (text: string, fromId = 'me', messageType = 'private') =>
     bridge.handle('u', { text, fromId, chatId: fromId, messageId: text, messageType,
       origin: { accountId: 'bot', configDigest: 'digest' } } as QQMessagePayload);
@@ -23,8 +24,9 @@ it('restricts project access to a paired private peer and handles retries once',
   const code = await bridge.issue('u', 'g');
   await receive(code);
   await receive(code, 'other');
-  await receive('主管 进度', 'other');
-  expect(send.mock.calls.at(-1)?.[2]).toContain('请先');
+  const before = send.mock.calls.length;
+  expect(await receive('主管 进度','other')).toBe(false);
+  expect(send.mock.calls.length).toBe(before);
   await receive('主管 进度');
   expect(send.mock.calls.at(-1)?.[2]).toContain('小王');
   await Promise.all([receive('主管 复查'), receive('主管 复查')]);

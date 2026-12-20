@@ -367,3 +367,28 @@ it('keeps calls on the correct member after reload, including shared page reuse'
   expect(new Set(calls.map(call => call.id)).size).toBe(calls.length);
   expect(calls.every(call => call.status === 'completed')).toBe(true);
 });
+
+it('routes private QQ by model intent, recruits specialists and handles the same event only once',async()=>{
+  const {QQSupervisor}=await import('./QQSupervisor.js');
+  const {db}=createFakeDb();
+  await db.setConfig('u','qq_config',JSON.stringify({dmPolicy:'allowlist',allowFrom:['me']}));
+  const ask=vi.fn()
+    .mockResolvedValueOnce('{"action":"chat"}')
+    .mockResolvedValueOnce('{"action":"create","title":"读书群","team":[{"name":"选书员","role":"选书"},{"name":"主持人","role":"主持"}]}')
+    .mockResolvedValueOnce('{"steps":[]}')
+    .mockResolvedValueOnce('{"status":"done","message":"选书完成"}')
+    .mockResolvedValueOnce('{"status":"done","message":"准备讨论"}')
+    .mockResolvedValueOnce('已安排讨论');
+  const service=new WorkGroupService({db,llmCall:ask,broadcast:vi.fn()});
+  const send=vi.fn(async()=>true);
+  const bridge=new QQSupervisor(db,service,{validate:async()=>{},send});
+  const receive=(text:string)=>bridge.handle('u',{text,messageType:'private',fromId:'me',chatId:'me',messageId:text,
+    origin:{accountId:'bot',configDigest:'digest'}} as import('../qq/qqService.js').QQMessagePayload);
+  expect(await receive('主管，不要创建群，只是问问')).toBe(false);
+  const request='想要一个能帮我选书和主持讨论的团队';
+  await Promise.all([receive(request),receive(request)]);
+  const groups=await service.listGroups('u');
+  expect(groups).toHaveLength(1);
+  expect(groups[0].plan.map(s=>[s.botName,s.status])).toEqual([['选书员','done'],['主持人','done']]);
+  expect(send).toHaveBeenCalledTimes(2);
+});
