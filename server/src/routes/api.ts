@@ -549,6 +549,10 @@ export function createApiRouter(
   }
   const qqSupervisor = messagingEnabled && db && workGroupService && channelTransport
     ? new QQSupervisor(db, workGroupService, channelTransport) : undefined;
+  if (backgroundAutostart && qqSupervisor) {
+    const chiefUid = process.env.QQ_CHIEF_UID || JSON.parse(process.env.QQ_TRENDING_DAILY || '{}').uid;
+    if (chiefUid) qqSupervisor.start(chiefUid);
+  }
   if (workGroupService) {
     router.use('/im/groups', createWorkGroupsRouter(workGroupService, qqSupervisor));
     orchestrator.registerDynamicTool(

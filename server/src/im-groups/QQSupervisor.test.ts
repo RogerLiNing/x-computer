@@ -11,8 +11,8 @@ it('restricts project access to a paired private peer and handles retries once',
   const send = vi.fn(async (_uid: string, _address: unknown, text: string) => !!text);
   const bridge = new QQSupervisor({
     getConfig: async (_,k) => k === 'qq_config' ? JSON.stringify({dmPolicy:'allowlist',allowFrom:['me']}) : binding, setConfig: async (_, __, value) => { binding = value; },
-  }, { getGroup: async () => group, postUserReply, createGroup:vi.fn(),
-    inferQQIntent:async (_,text)=>({action:text==='你好'?'chat':text==='主管 复查'?'reply':text==='主管 结果'?'result':'progress'}) }, { validate: async () => {}, send });
+  }, { answerQQQuestion:vi.fn(),listGroups:async()=>[group], getGroup: async () => group, postUserReply, createGroup:vi.fn(),
+    inferQQIntent:async (_,text)=>text==='你好'?{action:'chat'}:({groupId:'g',resumePending:false,action:text==='主管 复查'?'reply':text==='主管 结果'?'result':'progress'}) }, { validate: async () => {}, send });
   const receive = (text: string, fromId = 'me', messageType = 'private') =>
     bridge.handle('u', { text, fromId, chatId: fromId, messageId: text, messageType,
       origin: { accountId: 'bot', configDigest: 'digest' } } as QQMessagePayload);
@@ -35,4 +35,56 @@ it('restricts project access to a paired private peer and handles retries once',
   await receive('主管 解绑');
   await receive('主管 结果');
   expect(send.mock.calls.at(-1)?.[2]).toContain('请先');
+});
+
+it('checks back, respects quiet hours, sends one morning brief across restarts and stops after cancellation',async()=>{
+  vi.useFakeTimers();
+  try {
+    let binding='', owner=true;
+    const db={getConfig:async (_:string,k:string)=>k==='qq_config'?JSON.stringify({dmPolicy:'allowlist',allowFrom:owner?['me']:['other']}):binding,
+      setConfig:async (_:string,_k:string,v:string)=>{binding=v;}};
+    const g={id:'g',title:'长期项目',status:'completed',plan:[],messages:[]} as unknown as WorkGroup;
+    const inspectProject=vi.fn().mockResolvedValue({phase:'input',verdict:'pass',note:'等你补充',hours:2});
+    const inferQQIntent=vi.fn().mockResolvedValueOnce({action:'subscribe'}).mockResolvedValueOnce({action:'unsubscribe'});
+    const send=vi.fn(async(_u:string,_a:unknown,_m:string)=>true);
+    const make=()=>new QQSupervisor(db,{inspectProject,inferQQIntent,getGroup:async()=>g,listGroups:async()=>[g],
+      createGroup:vi.fn(),postUserReply:vi.fn(),answerQQQuestion:vi.fn()},{validate:async()=>{},send});
+    const bridge=make();
+    bridge.start('u');
+    const receive=(text:string)=>bridge.handle('u',{text,messageType:'private',fromId:'me',chatId:'me',messageId:text,
+      origin:{accountId:'bot',configDigest:'digest'}} as QQMessagePayload);
+    await receive(await bridge.issue('u','g'));
+    await receive('订阅');
+    send.mockClear();
+    const t=Date.parse('2026-12-20T19:00:00+08:00');
+    await bridge.tick('u',t);
+    expect(send.mock.calls[0][2]).toContain('主管跟进');
+    await bridge.tick('u',t+3600000);
+    expect(inspectProject).toHaveBeenCalledTimes(1);
+    await bridge.tick('u',t+3*3600000);
+    expect(inspectProject).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
+    const morning=Date.parse('2026-12-21T08:00:00+08:00');
+    owner=false;
+    await bridge.tick('u',morning);
+    expect(send).toHaveBeenCalledTimes(1);
+    owner=true;
+    await bridge.tick('u',morning);
+    await make().tick('u',morning+60000);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][2]).toContain('主管晨报');
+    await receive('取消');
+    await make().tick('u',morning+86400000);
+    expect(send).toHaveBeenCalledTimes(3);
+  } finally {vi.clearAllTimers();vi.useRealTimers();}
+});
+
+it('separates unanswered requests from completed work and ignores obsolete plans after newer reports', async()=>{
+  const {assessment,evidence}=await import('./Chief.js');
+  expect(assessment({waitingForUser:true,phase:'ongoing',verdict:'pass',note:'需要反馈',hours:6})?.phase).toBe('input');
+  const group={status:'completed',goal:'每日报告',plan:[{task:'旧任务',output:'旧缺口'}],
+    messages:[{type:'summary',content:'主报告'},{type:'summary',content:'补充报告'}]} as WorkGroup;
+  expect(evidence(group)).not.toContain('旧缺口');
+  expect(evidence(group)).toContain('补充报告');
+  expect(evidence(group,'当前草稿')).toContain('旧缺口');
 });

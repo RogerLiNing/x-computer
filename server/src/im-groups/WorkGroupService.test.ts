@@ -322,9 +322,10 @@ describe('WorkGroupService supervisor orchestration', () => {
 
 it('reopens unresolved work, handles conversation, and retries a failed delivery', async () => {
   let offline = false;
+  let route = '{"action":"resume"}';
   const llmCall = vi.fn(async ({ systemPrompt }: { systemPrompt: string }) => {
-    if (offline) return null;
-    if (systemPrompt.includes('用户反馈未解决')) return '{"action":"reply","message":"见群内交付"}';
+    if (offline && !systemPrompt.includes('用户反馈未解决')) return null;
+    if (systemPrompt.includes('用户反馈未解决')) return route;
     if (systemPrompt.includes('多人协作群')) return '{"status":"done","message":"实际结果"}';
     return '总结';
   });
@@ -337,12 +338,13 @@ it('reopens unresolved work, handles conversation, and retries a failed delivery
     expect(result.messages.at(-2)?.type).toBe('deliverable');
     expect(result.status).toBe('completed');
   }
+  route='{"action":"reply","message":"见群内交付"}';
   expect((await reply('结果在哪里？')).messages.at(-1)?.content).toBe('见群内交付');
   llmCall.mockClear();
   await reply('谢谢！');
-  expect(llmCall).not.toHaveBeenCalled();
+  expect(llmCall).toHaveBeenCalledTimes(1);
   offline = true;
-  expect((await reply('请补一份表格')).messages.at(-1)?.content).toContain('尚未派发');
+  route='{"action":"resume"}';
   expect((await reply('重试')).status).toBe('failed');
   offline = false;
   expect((await reply('继续')).status).toBe('completed');
@@ -391,4 +393,89 @@ it('routes private QQ by model intent, recruits specialists and handles the same
   expect(groups).toHaveLength(1);
   expect(groups[0].plan.map(s=>[s.botName,s.status])).toEqual([['选书员','done'],['主持人','done']]);
   expect(send).toHaveBeenCalledTimes(2);
+});
+
+it('selects a project by model choice, retains context and refuses ambiguous or unknown targets',async()=>{
+  const {db}=createFakeDb();
+  const {QQSupervisor}=await import('./QQSupervisor.js');
+  const {IM_WORK_GROUPS_CONFIG_KEY}=await import('./types.js');
+  await db.setConfig('u','qq_config',JSON.stringify({dmPolicy:'allowlist',allowFrom:['me']}));
+  const groups=['建筑','绘画'].map((title,i)=>({id:String(i),title,goal:title,status:'completed',plan:[],members:[],messages:[],updatedAt:2-i}));
+  await db.setConfig('u',IM_WORK_GROUPS_CONFIG_KEY,JSON.stringify(groups));
+  const model=vi.fn().mockResolvedValueOnce('{"action":"progress","number":2}')
+    .mockResolvedValueOnce('{"action":"reply","number":999}')
+    .mockResolvedValueOnce('{"action":"reply","number":1,"resumePending":true}');
+  const service=new WorkGroupService({db,llmCall:model,broadcast:vi.fn()});
+  const post=vi.spyOn(service,'postUserReply').mockImplementation(async(uid,id)=> (await service.getGroup(uid,id))!);
+  const send=vi.fn(async (_u:string,_a:unknown,_m:string)=>true);
+  const bridge=new QQSupervisor(db,service,{validate:async()=>{},send});
+  const receive=(text:string)=>bridge.handle('u',{text,messageType:'private',fromId:'me',chatId:'me',messageId:text,
+    origin:{accountId:'bot',configDigest:'digest'}} as import('../qq/qqService.js').QQMessagePayload);
+  await receive(await bridge.issue('u','0'));
+  await receive('画布那边进展如何');
+  expect(send.mock.calls.at(-1)?.[2]).toContain('绘画');
+  await receive('再设计一个');
+  expect(post).not.toHaveBeenCalled();
+  expect(JSON.parse(model.mock.calls[1][0].userPrompt).projects[1].recent).toBe(true);
+  await receive('说的是建筑');
+  expect(post).toHaveBeenCalledWith('u','0',expect.stringContaining('再设计一个'),{awaitSettlement:true});
+});
+
+it('keeps QQ brief references stable and rejects changed decisions and invisible rows', async () => {
+  const {db}=createFakeDb();
+  const {QQSupervisor}=await import('./QQSupervisor.js');
+  const {IM_WORK_GROUPS_CONFIG_KEY}=await import('./types.js');
+  await db.setConfig('u','qq_config',JSON.stringify({dmPolicy:'allowlist',allowFrom:['me']}));
+  const groups=['已交付','采购','排期'].map((title,i)=>({
+    id:String(i),title,goal:title,status:['completed','failed','waiting_user'][i],
+    plan:[],members:[],messages:[],updatedAt:10-i,
+    pendingDecision:i===2 ? {id:'old',question:'周几开始？'} : null
+  }));
+  const save=()=>db.setConfig('u',IM_WORK_GROUPS_CONFIG_KEY,JSON.stringify(groups));
+  await save();
+  const model=vi.fn().mockResolvedValueOnce('{"action":"brief","attention":true}')
+    .mockResolvedValueOnce('{"action":"progress","item":1}')
+    .mockResolvedValueOnce('{"action":"reply","item":1}')
+    .mockResolvedValueOnce('{"action":"reply","item":3}');
+  const service=new WorkGroupService({db,llmCall:model,broadcast:vi.fn()});
+  vi.spyOn(service,'inspectProject').mockResolvedValue(undefined);
+  const post=vi.spyOn(service,'postUserReply');
+  const send=vi.fn(async (_u:string,_a:unknown,_m:string)=>true);
+  const bridge=new QQSupervisor(db,service,{validate:async()=>{},send});
+  const receive=(text:string)=>bridge.handle('u',{text,messageType:'private',fromId:'me',chatId:'me',messageId:text,
+    origin:{accountId:'bot',configDigest:'digest'}} as import('../qq/qqService.js').QQMessagePayload);
+  await receive(await bridge.issue('u','0'));
+  await receive('哪些事情需要我出面？');
+  const last=()=>send.mock.calls.at(-1)?.[2];
+  expect(last()).toMatch(/1\. 排期.*周几开始？.*2\. 采购/s);
+  expect(last()).not.toContain('已交付');
+  groups[1].updatedAt=99;
+  await save();
+  await receive('简报第一项的进度呢');
+  expect(last()).toContain('排期');
+  groups[2].pendingDecision!.id='new';
+  await save();
+  await receive('第一项周一开始');
+  expect(last()).toContain('未提交');
+  await receive('第三项继续');
+  expect(last()).toContain('哪个群');
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('recovers one empty generation and independently rechecks a corrected report',async()=>{
+  const {db}=createFakeDb();
+  let generation=0, reviews=0;
+  const service=new WorkGroupService({db,broadcast:vi.fn(),llmCall:async ({systemPrompt})=>{
+    if (systemPrompt.includes('正在给群里的 Bot 团队分工')) return '{"steps":[{"botId":"virtual-builder","task":"拟方案"}]}';
+    if (systemPrompt.includes('多人协作群')) return ++generation===1 ? null : '{"status":"done","message":"群内接龙"}';
+    if (systemPrompt.includes('独立验收员')) return JSON.stringify({phase:'input',verdict:'pass',note:'等待反馈',hours:3,
+      ...(++reviews===1 ? {phase:'ongoing',verdict:'revise',note:'补上互动方式'}:{})});
+    if (systemPrompt.includes('交付修订员')) return '修订稿：群内接龙';
+    return '初稿';
+  }});
+  const g=await service.createGroup('u',{goal:'拟方案',awaitSettlement:true});
+  expect(g.plan[0].toolCalls?.filter(c=>c.toolName==='group.generate').map(c=>c.status)).toEqual(['failed','completed']);
+  expect(reviews).toBe(2);
+  expect(g.messages.at(-1)?.content).toContain('待你补充 · 验收通过');
+  expect(g.messages.at(-1)?.content).toContain('修订稿');
 });
