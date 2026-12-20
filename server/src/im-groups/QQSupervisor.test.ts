@@ -44,10 +44,11 @@ it('checks back, respects quiet hours, sends one morning brief across restarts a
     const db={getConfig:async (_:string,k:string)=>k==='qq_config'?JSON.stringify({dmPolicy:'allowlist',allowFrom:owner?['me']:['other']}):binding,
       setConfig:async (_:string,_k:string,v:string)=>{binding=v;}};
     const g={id:'g',title:'长期项目',status:'completed',plan:[],messages:[]} as unknown as WorkGroup;
-    const inspectProject=vi.fn().mockResolvedValue({phase:'input',verdict:'pass',note:'等你补充',hours:2});
+    const inspectProject=vi.fn().mockResolvedValue({phase:'input',verdict:'pass',note:'验收失败，需返工',hours:2});
     const inferQQIntent=vi.fn().mockResolvedValueOnce({action:'subscribe'}).mockResolvedValueOnce({action:'unsubscribe'});
     const send=vi.fn(async(_u:string,_a:unknown,_m:string)=>true);
-    const make=()=>new QQSupervisor(db,{inspectProject,inferQQIntent,getGroup:async()=>g,listGroups:async()=>[g],
+    const writeUpdates=vi.fn().mockResolvedValueOnce(['你希望哪天开始？']).mockResolvedValueOnce(['验收失败，需返工']);
+    const make=()=>new QQSupervisor(db,{writeUpdates,inspectProject,inferQQIntent,getGroup:async()=>g,listGroups:async()=>[g],
       createGroup:vi.fn(),postUserReply:vi.fn(),answerQQQuestion:vi.fn()},{validate:async()=>{},send});
     const bridge=make();
     bridge.start('u');
@@ -59,6 +60,7 @@ it('checks back, respects quiet hours, sends one morning brief across restarts a
     const t=Date.parse('2026-12-20T19:00:00+08:00');
     await bridge.tick('u',t);
     expect(send.mock.calls[0][2]).toContain('主管跟进');
+    expect(send.mock.calls[0][2]).toContain('你希望哪天开始？');
     await bridge.tick('u',t+3600000);
     expect(inspectProject).toHaveBeenCalledTimes(1);
     await bridge.tick('u',t+3*3600000);
@@ -73,6 +75,7 @@ it('checks back, respects quiet hours, sends one morning brief across restarts a
     await make().tick('u',morning+60000);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1][2]).toContain('主管晨报');
+    expect(send.mock.calls[1][2]).not.toMatch(/验收|失败|返工/);
     await receive('取消');
     await make().tick('u',morning+86400000);
     expect(send).toHaveBeenCalledTimes(3);

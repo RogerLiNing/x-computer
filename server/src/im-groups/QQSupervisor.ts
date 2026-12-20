@@ -65,7 +65,7 @@ export class QQSupervisor {
   private queues = new Map<string, Promise<unknown>>();
 
   constructor(private db: Pick<AppDatabase, 'getConfig'|'setConfig'>,
-    private groups: Pick<WorkGroupService, 'getGroup'|'listGroups'|'answerQQQuestion'|'postUserReply'|'inferQQIntent'|'createGroup'> & Partial<Pick<WorkGroupService,'inspectProject'|'coordinate'|'manageNotes'>>, private transport: Transport) {}
+    private groups: Pick<WorkGroupService, 'getGroup'|'listGroups'|'answerQQQuestion'|'postUserReply'|'inferQQIntent'|'createGroup'> & Partial<Pick<WorkGroupService,'writeUpdates'|'inspectProject'|'coordinate'|'manageNotes'>>, private transport: Transport) {}
 
   private ownerId?:string;
 
@@ -88,6 +88,33 @@ export class QQSupervisor {
     const inspect=this.groups.inspectProject;
     if (!inspect || !link.service) return {};
     return refresh(groups,link.service.records,now,g=>inspect.call(this.groups,uid,g),force);
+  }
+
+  private async personalBrief(uid:string, groups:WorkGroup[], records:Register, heading:string, morning:boolean) {
+    const rank=(g:WorkGroup)=>needsAttention(records[g.id]?.assessment) ? 0 : priority[g.status];
+    const ordered=[...groups].sort((a,b)=>rank(a)-rank(b)||b.updatedAt-a.updatedAt);
+    const rows:BriefRow[]=[];
+    if (!ordered.length) return {text:heading+'\n目前没有需要跟进的事。',rows};
+    const batch=ordered.slice(0,12);
+    const updates=await this.groups.writeUpdates?.(uid,batch,records,morning).catch(()=>[]) ?? [];
+    // Never fall back to raw review notes, including old cached assessments.
+    const safe=(s?:string)=>s && s.length<=300 && !/验收|返工|占位|交付|失败|请用户|待你补充|未核实|需修订|复核|审核意见|verdict|\*\*|[{}]/i.test(s);
+    let text=heading;
+    for (const [i,g] of batch.entries()) {
+      const question=g.pendingDecision?.question;
+      const topic=safe(g.title) && !/https?:/i.test(g.title) ? '「'+g.title.slice(0,40)+'」' : '这件事';
+      const fallback=safe(question) ? topic+'想请你定一下，'+question :
+        g.status==='running' ? topic+'还在进行中。' : '';
+      const body=safe(updates[i]) ? updates[i].trim() : fallback;
+      if (!body) continue;
+      const line='\n\n'+(ordered.length>1 ? (rows.length+1)+'. ' : '')+body;
+      if (text.length+line.length>1500) break;
+      text+=line;
+      rows.push({id:g.id,decision:g.pendingDecision?.id});
+    }
+    if (!rows.length) return {text:heading+'\n这次没能整理出最新进展，你可以稍后再问我。',rows};
+    if (rows.length<ordered.length) text+='\n其余事项可以在群里查看。';
+    return {text,rows};
   }
 
   tick(uid:string,now=Date.now()) {
@@ -134,7 +161,9 @@ export class QQSupervisor {
     for (const group of reminders) next[group.id].pending=true;
     let message='';
     if (morning || (daytime && reminders.length)) {
-      const brief=buildBrief(morning ? groups : reminders,false,next,morning?'主管晨报 · '+day:'主管跟进');
+      const brief=await this.personalBrief(uid,morning ? groups : reminders,next,morning?'主管晨报 · '+day:'主管跟进',morning);
+      const latest=await this.groups.listGroups(uid);
+      if (latest.length!==groups.length || latest.some(g=>!groups.some(old=>old.id===g.id && version(old)===version(g)))) return;
       link.brief={rows:brief.rows,until:now+300000};
       for (const row of brief.rows) if (next[row.id]) {
         next[row.id].notified=true;
@@ -328,8 +357,9 @@ export class QQSupervisor {
       const records=await refresh(candidates,owner ? bound.service?.records ?? {} : {},now,
         g=>this.groups.inspectProject?.(uid,g) ?? Promise.resolve(undefined),intent.action==='audit');
       if (owner && bound.service) bound.service.records=records;
-      const brief = buildBrief(candidates,intent.action==='brief' && intent.attention,records,
-        intent.action==='audit'?'主管复核':intent.action==='morning'?'主管晨报 · 即时查看':undefined);
+      const brief = intent.action==='morning' ? await this.personalBrief(uid,candidates,records,'主管晨报 · 即时查看',true)
+        : buildBrief(candidates,intent.action==='brief' && intent.attention,records,
+        intent.action==='audit'?'主管复核':undefined);
       await send(brief.text);
       for (const row of brief.rows) if (records[row.id] && needsAttention(records[row.id].assessment)) {
         records[row.id].notified=true;

@@ -479,3 +479,11 @@ it.each([null, '{"status":"done","message":"截断', '{"status":"done","message"
   expect(g.messages.at(-1)?.content).not.toContain('验收通过');
   expect(g.messages.at(-1)?.content).toContain('修订稿');
 });
+
+it('keeps other updates in order when one project cannot generate text',async()=>{
+  const {db}=createFakeDb();
+  const llmCall=vi.fn().mockResolvedValueOnce('可以开始了。').mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce('你想选哪天？');
+  const service=new WorkGroupService({db,llmCall,broadcast:vi.fn()});
+  const groups=['a','b','c'].map(id=>({id,title:id,messages:[]} as unknown as import('./types.js').WorkGroup));
+  expect(await service.writeUpdates('u',groups,{},true)).toEqual(['可以开始了。','','你想选哪天？']);
+});
