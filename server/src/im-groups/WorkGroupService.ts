@@ -1,3 +1,4 @@
+import { makeReport } from './trendingDaily.js';
 /**
  * WorkGroupService：主脑（主管）拉群管理多 Bot 干活、代答 Bot 疑问、遇决策暂停并 QQ/邮件请示用户的核心引擎。
  */
@@ -196,6 +197,18 @@ export class WorkGroupService {
   }
 
   // ── LLM 调用封装 ───────────────────────────────────────────────
+
+  async dailyBrief(uid: string, groupId: string, day: string, missing?: string[]) {
+    const report = await makeReport(day, (system,prompt) => this.invokeLLM(uid,system,prompt),missing);
+    const group = await this.getGroup(uid,groupId);
+    if (!group || group.status === 'running') throw Error('group unavailable');
+    await this.appendMessage(uid,group,{
+      senderId: SUPERVISOR_MEMBER.id, senderName: SUPERVISOR_MEMBER.name,
+      senderAvatar: SUPERVISOR_MEMBER.avatar, senderKind:'supervisor', type:'summary',
+      content: report.parts.join('\n\n'),
+    });
+    return report;
+  }
 
   private async invokeLLM(userId: string, systemPrompt: string, userPrompt: string): Promise<string | null> {
     if (this.customLlmCall) {

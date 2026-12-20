@@ -1,3 +1,4 @@
+import { startDaily } from '../im-groups/trendingDaily.js';
 import { QQSupervisor } from '../im-groups/QQSupervisor.js';
 import {backgroundAutostartEnabled} from '../config/backgroundRuntime.js';
 import { createHash } from 'node:crypto';
@@ -543,6 +544,9 @@ export function createApiRouter(
       })
     : null;
   const channelTransport = db ? createChannelReplyTransport(db.getConfig.bind(db)) : undefined;
+  if (backgroundAutostart && messagingEnabled && db && workGroupService && channelTransport && process.env.QQ_TRENDING_DAILY) {
+    startDaily(db,workGroupService,channelTransport,process.env.QQ_TRENDING_DAILY);
+  }
   const qqSupervisor = messagingEnabled && db && workGroupService && channelTransport
     ? new QQSupervisor(db, workGroupService, channelTransport) : undefined;
   if (workGroupService) {
