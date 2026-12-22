@@ -527,6 +527,12 @@ describe('supervisor public search', () => {
     expect(answer).not.toContain('fake.example');
   });
 
+  it('retains the news constraint when the router only extracts the name',async()=>{
+    const {service,search}=await setup();
+    await service.answerQQQuestion('u','g','不是仓库，是新闻',[],'declaude');
+    expect(search.mock.calls[0][0]).toEqual({query:'declaude 新闻'});
+  });
+
   it('prevents off-topic searches and respects an explicit offline instruction',async()=>{
     const {service,search}=await setup();
     await service.answerQQQuestion('u','g','不要联网，复述旧消息',[],'declaude 新闻');

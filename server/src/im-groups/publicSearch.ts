@@ -16,7 +16,13 @@ export function publicQuery(raw: unknown, group: WorkGroup, current: string) {
   const recent = group.messages.filter(m=>m.senderKind==='user' && m.content!==current).slice(-2);
   const topic = [current, ...recent.map(m=>m.content)].join('\n').toLowerCase();
   const terms = query.toLowerCase().replace(/最新|新闻|报道|近期|动态|官网|\b(?:news|latest)\b/g,' ').split(/\s+/).filter(Boolean);
-  return terms.length && terms.every(term=>topic.includes(term)) ? query : '';
+  if (!terms.length || terms.some(term=>!topic.includes(term))) return '';
+  // Keep the requested source type when the router extracts only an ambiguous name.
+  const news = /新闻|报道|资讯|\bnews\b/i;
+  if (news.test(current) && !news.test(query) && !/(?:不要|不查|不是|排除)(?:看|查)?新闻/.test(current)) {
+    return query + ' 新闻';
+  }
+  return query;
 }
 
 export async function findEvidence(db: AppDatabase, uid: string, query: string, search: typeof webSearch): Promise<Evidence> {
@@ -42,7 +48,7 @@ export function sourcedAnswer(body: string, hits: SearchHit[], date?: string) {
   if (!hits.length) return body;
   // Resolve citations against tool output. Do not forward model-generated links.
   const cited = new Set<number>();
-  const text = body.replace(/https?:\/\/[^\s<>）】]+/gi, '').replace(/\[(\d+)\]/g, (_, n) => {
+  const text = body.replace(/\*\*/g,'').replace(/https?:\/\/[^\s<>）】]+/gi, '').replace(/\[(\d+)\]/g, (_, n) => {
     const index = Number(n) - 1;
     if (hits[index] && cited.size < 2) cited.add(index);
     return '';
