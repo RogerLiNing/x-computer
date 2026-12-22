@@ -3,7 +3,7 @@ import {
   Folder, File, ChevronRight, ArrowUp, Home, HardDrive,
   Trash2, Search, RefreshCw, Edit, FolderPlus, FilePlus,
   ArrowUpDown, ArrowUp as ArrowUpIcon, ArrowDown, Download, Upload, Copy, Users,
-  Package, Timer,
+  Package, Timer, Archive, FolderArchive,
 } from 'lucide-react';
 
 /** 与服务端 SPACE_MOUNT_DIR 一致：根目录下的共享空间文件夹 */
@@ -347,6 +347,45 @@ export function FileManagerApp({ windowId, metadata }: Props) {
     await runArchiveDownload(last.id, last.fileName);
   };
 
+  /** 压缩到当前目录下的 zip（写入沙箱，不是下载） */
+  const handleCompress = async (names?: string[]) => {
+    const selected = names ?? [...selectedFiles];
+    if (selected.length === 0) return;
+    const paths = selected.map(fullPathOf);
+    try {
+      const result = await api.compressPaths(paths);
+      addNotification({
+        type: 'info',
+        title: '压缩完成',
+        message: `${result.path}（${result.entryCount} 个文件）`,
+      });
+      loadFiles(currentPath);
+    } catch (err: any) {
+      addNotification({ type: 'error', title: '压缩失败', message: err.message });
+    }
+  };
+
+  /** 解压 zip 到同级目录 */
+  const handleExtract = async (name: string) => {
+    if (!name.toLowerCase().endsWith('.zip')) {
+      addNotification({ type: 'error', title: '无法解压', message: '目前仅支持 .zip 文件' });
+      return;
+    }
+    const archive = fullPathOf(name);
+    try {
+      const result = await api.extractArchive(archive);
+      const skipped = result.skipped?.length ? `，跳过 ${result.skipped.length} 项` : '';
+      addNotification({
+        type: 'info',
+        title: '解压完成',
+        message: `${result.dest}（${result.entryCount} 个文件${skipped}）`,
+      });
+      loadFiles(currentPath);
+    } catch (err: any) {
+      addNotification({ type: 'error', title: '解压失败', message: err.message });
+    }
+  };
+
   const selectFile = (file: FileEntry, e: React.MouseEvent) => {
     const names = filtered.map((f) => f.name);
     if (e.shiftKey && lastClickedRef.current) {
@@ -448,6 +487,18 @@ export function FileManagerApp({ windowId, metadata }: Props) {
           void handlePackDownload(names);
         },
       },
+      {
+        label: '压缩为 zip',
+        action: () => {
+          const names = selectedFiles.has(file.name) && selectedFiles.size > 1
+            ? [...selectedFiles]
+            : [file.name];
+          void handleCompress(names);
+        },
+      },
+      ...(file.type === 'file' && file.name.toLowerCase().endsWith('.zip')
+        ? [{ label: '解压到此处', action: () => void handleExtract(file.name) }]
+        : []),
       { label: '', action: () => {}, separator: true },
       { label: '重命名', action: () => { setRenaming(file.name); setRenameValue(file.name); }, shortcut: 'F2' },
       { label: '删除', action: () => handleDelete(file.name), shortcut: 'Del' },
@@ -535,6 +586,14 @@ export function FileManagerApp({ windowId, metadata }: Props) {
           title="打包下载选中项（多文件打成 zip，支持断点续传）"
         >
           <Package size={14} className="text-desktop-muted" />
+        </button>
+        <button
+          onClick={() => void handleCompress()}
+          disabled={selectedFiles.size === 0}
+          className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-40"
+          title="压缩选中项为 zip（写入当前目录）"
+        >
+          <Archive size={14} className="text-desktop-muted" />
         </button>
         {downloading && (
           <button
@@ -864,7 +923,15 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                 <span className="w-36 text-[11px] text-desktop-muted text-right shrink-0">{formatDateTime(file.created)}</span>
 
                 <div className="flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity w-24 justify-end">
-                  {file.type === 'file' ? (
+                  {file.type === 'file' && file.name.toLowerCase().endsWith('.zip') ? (
+                    <button
+                      className="p-1 rounded hover:bg-white/10"
+                      onClick={(e) => { e.stopPropagation(); void handleExtract(file.name); }}
+                      title="解压"
+                    >
+                      <FolderArchive size={12} className="text-desktop-muted" />
+                    </button>
+                  ) : file.type === 'file' ? (
                     <button
                       className="p-1 rounded hover:bg-white/10"
                       onClick={(e) => { e.stopPropagation(); void handleDownload(file.name); }}
