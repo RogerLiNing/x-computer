@@ -3,7 +3,7 @@ import {
   Folder, File, ChevronRight, ArrowUp, Home, HardDrive,
   Trash2, Search, RefreshCw, Edit, FolderPlus, FilePlus,
   ArrowUpDown, ArrowUp as ArrowUpIcon, ArrowDown, Download, Upload, Copy, Users,
-  Timer,
+  Package, Timer,
 } from 'lucide-react';
 
 /** 与服务端 SPACE_MOUNT_DIR 一致：根目录下的共享空间文件夹 */
@@ -59,6 +59,12 @@ export function FileManagerApp({ windowId, metadata }: Props) {
   const [sortBy, setSortBy] = useState<SortKey>('name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
+  const [downloadHint, setDownloadHint] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const lastClickedRef = useRef<string | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const lastArchiveRef = useRef<{ id: string; fileName: string } | null>(null);
+  const [canResumeArchive, setCanResumeArchive] = useState(false);
   const [, setTick] = useState(0);
 
   const { openApp } = useDesktopStore();
@@ -248,14 +254,122 @@ export function FileManagerApp({ windowId, metadata }: Props) {
     }
   };
 
+  const fullPathOf = (name: string) => (currentPath === '/' ? `/${name}` : `${currentPath}/${name}`);
+
   const handleDownload = async (name: string) => {
-    const fullPath = currentPath === '/' ? `/${name}` : `${currentPath}/${name}`;
+    const fullPath = fullPathOf(name);
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    setDownloading(true);
+    setDownloadHint(`正在下载 ${name}…`);
     try {
-      await api.downloadFile(fullPath, name);
-      addNotification({ type: 'info', title: '下载中', message: `${name} 正在下载` });
+      await api.downloadFile(fullPath, name, {
+        signal: controller.signal,
+        onProgress: (p) => {
+          const pct = p.percent != null ? `${p.percent}%` : formatSize(p.received);
+          setDownloadHint(`下载 ${name} ${pct}${p.total ? ` / ${formatSize(p.total)}` : ''}（支持中断后续传）`);
+        },
+      });
+      addNotification({ type: 'info', title: '下载完成', message: name });
     } catch (err: any) {
-      addNotification({ type: 'error', title: '下载失败', message: err.message });
+      if (err?.name === 'AbortError') {
+        addNotification({ type: 'info', title: '下载已暂停', message: '再次下载同一文件将从断点继续' });
+      } else {
+        addNotification({ type: 'error', title: '下载失败', message: err.message });
+      }
+    } finally {
+      setDownloading(false);
+      setDownloadHint(null);
+      downloadAbortRef.current = null;
     }
+  };
+
+  const runArchiveDownload = async (id: string, fileName: string, entryCount?: number) => {
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    lastArchiveRef.current = { id, fileName };
+    setCanResumeArchive(false);
+    setDownloading(true);
+    setDownloadHint(`正在下载 ${fileName}…`);
+    try {
+      await api.downloadArchive(id, fileName, {
+        signal: controller.signal,
+        onProgress: (p) => {
+          const pct = p.percent != null ? `${p.percent}%` : formatSize(p.received);
+          setDownloadHint(`下载 ${fileName} ${pct}${p.total ? ` / ${formatSize(p.total)}` : ''}（可断点续传）`);
+        },
+      });
+      lastArchiveRef.current = null;
+      setCanResumeArchive(false);
+      addNotification({
+        type: 'info',
+        title: '打包下载完成',
+        message: entryCount != null ? `${fileName}（${entryCount} 个文件）` : fileName,
+      });
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        setCanResumeArchive(true);
+        addNotification({ type: 'info', title: '下载已暂停', message: '点击「继续下载」可从断点续传，无需重新打包' });
+      } else {
+        addNotification({ type: 'error', title: '打包下载失败', message: err.message });
+      }
+    } finally {
+      setDownloading(false);
+      setDownloadHint(null);
+      downloadAbortRef.current = null;
+    }
+  };
+
+  /** 多选或文件夹：先打包 zip，再带 Range 下载（可断点续传） */
+  const handlePackDownload = async (names?: string[]) => {
+    const selected = names ?? [...selectedFiles];
+    if (selected.length === 0) return;
+    const paths = selected.map(fullPathOf);
+    setDownloading(true);
+    setDownloadHint(`正在打包 ${selected.length} 项…`);
+    try {
+      const zipName =
+        selected.length === 1 ? selected[0] : `x-computer-${selected.length}items`;
+      const archive = await api.createArchive(paths, zipName);
+      await runArchiveDownload(archive.id, archive.fileName, archive.entryCount);
+    } catch (err: any) {
+      setDownloading(false);
+      setDownloadHint(null);
+      addNotification({ type: 'error', title: '打包失败', message: err.message });
+    }
+  };
+
+  const handleResumeArchive = async () => {
+    const last = lastArchiveRef.current;
+    if (!last) return;
+    await runArchiveDownload(last.id, last.fileName);
+  };
+
+  const selectFile = (file: FileEntry, e: React.MouseEvent) => {
+    const names = filtered.map((f) => f.name);
+    if (e.shiftKey && lastClickedRef.current) {
+      const a = names.indexOf(lastClickedRef.current);
+      const b = names.indexOf(file.name);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        setSelectedFiles(new Set(names.slice(lo, hi + 1)));
+        return;
+      }
+    }
+    if (e.metaKey || e.ctrlKey) {
+      setSelectedFiles((prev) => {
+        const next = new Set(prev);
+        if (next.has(file.name)) next.delete(file.name);
+        else next.add(file.name);
+        return next;
+      });
+      lastClickedRef.current = file.name;
+      return;
+    }
+    setSelectedFiles(new Set([file.name]));
+    lastClickedRef.current = file.name;
   };
 
   const uploadItemsToDir = useCallback(
@@ -325,6 +439,15 @@ export function FileManagerApp({ windowId, metadata }: Props) {
       { label: '打开', action: () => file.type === 'directory' ? navigateTo(file.name) : openFile(file.name) },
       { label: '复制路径', action: copyPath },
       ...(file.type === 'file' ? [{ label: '下载', action: () => handleDownload(file.name) }] : []),
+      {
+        label: file.type === 'directory' || selectedFiles.size > 1 ? '打包下载' : '打包下载（含此文件）',
+        action: () => {
+          const names = selectedFiles.has(file.name) && selectedFiles.size > 1
+            ? [...selectedFiles]
+            : [file.name];
+          void handlePackDownload(names);
+        },
+      },
       { label: '', action: () => {}, separator: true },
       { label: '重命名', action: () => { setRenaming(file.name); setRenameValue(file.name); }, shortcut: 'F2' },
       { label: '删除', action: () => handleDelete(file.name), shortcut: 'Del' },
@@ -401,10 +524,38 @@ export function FileManagerApp({ windowId, metadata }: Props) {
         <button
           onClick={handleUpload}
           className="p-1.5 rounded hover:bg-white/10 transition-colors"
-          title="上传文件"
+          title="上传文件（可多选）"
         >
           <Upload size={14} className="text-desktop-muted" />
         </button>
+        <button
+          onClick={() => void handlePackDownload()}
+          disabled={selectedFiles.size === 0 || downloading}
+          className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-40"
+          title="打包下载选中项（多文件打成 zip，支持断点续传）"
+        >
+          <Package size={14} className="text-desktop-muted" />
+        </button>
+        {downloading && (
+          <button
+            type="button"
+            onClick={() => downloadAbortRef.current?.abort()}
+            className="px-2 py-1 text-[11px] rounded bg-white/10 hover:bg-white/15 text-desktop-muted"
+            title="暂停下载（可稍后继续）"
+          >
+            暂停
+          </button>
+        )}
+        {!downloading && canResumeArchive && (
+          <button
+            type="button"
+            onClick={() => void handleResumeArchive()}
+            className="px-2 py-1 text-[11px] rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-100"
+            title="从断点继续下载未完成的 zip"
+          >
+            继续下载
+          </button>
+        )}
 
         {/* 宿主机路径 */}
         {workspacePath && (
@@ -659,7 +810,7 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                   const subDir = base ? `${base}/${file.name}` : file.name;
                   await uploadItemsToDir(items, subDir);
                 }}
-                onClick={() => setSelectedFiles(new Set([file.name]))}
+                onClick={(e) => selectFile(file, e)}
                 onDoubleClick={() => {
                   if (file.type === 'directory') navigateTo(file.name);
                   else openFile(file.name);
@@ -712,14 +863,22 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                 <span className="w-36 text-[11px] text-desktop-muted text-right shrink-0">{formatDateTime(file.modified)}</span>
                 <span className="w-36 text-[11px] text-desktop-muted text-right shrink-0">{formatDateTime(file.created)}</span>
 
-                <div className="flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity w-20 justify-end">
-                  {file.type === 'file' && (
+                <div className="flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity w-24 justify-end">
+                  {file.type === 'file' ? (
                     <button
                       className="p-1 rounded hover:bg-white/10"
-                      onClick={(e) => { e.stopPropagation(); handleDownload(file.name); }}
-                      title="下载"
+                      onClick={(e) => { e.stopPropagation(); void handleDownload(file.name); }}
+                      title="下载（支持断点续传）"
                     >
                       <Download size={12} className="text-desktop-muted" />
+                    </button>
+                  ) : (
+                    <button
+                      className="p-1 rounded hover:bg-white/10"
+                      onClick={(e) => { e.stopPropagation(); void handlePackDownload([file.name]); }}
+                      title="打包下载文件夹"
+                    >
+                      <Package size={12} className="text-desktop-muted" />
                     </button>
                   )}
                   <button
@@ -753,7 +912,22 @@ export function FileManagerApp({ windowId, metadata }: Props) {
       <div className="px-3 py-1.5 border-t border-white/5 text-[11px] text-desktop-muted flex items-center gap-3">
         <HardDrive size={11} />
         <span>{filtered.length} 个项目</span>
-        {selectedFiles.size > 0 && <span>· {selectedFiles.size} 个选中</span>}
+        {selectedFiles.size > 0 && (
+          <span>
+            · {selectedFiles.size} 个选中
+            {selectedFiles.size > 0 && (
+              <button
+                type="button"
+                className="ml-1 underline hover:text-desktop-text"
+                onClick={() => void handlePackDownload()}
+                disabled={downloading}
+              >
+                打包下载
+              </button>
+            )}
+          </span>
+        )}
+        {downloadHint && <span className="truncate text-sky-300/90">· {downloadHint}</span>}
         <span className="ml-auto font-mono">{currentPath}</span>
       </div>
     </div>
