@@ -17,6 +17,11 @@ export interface LLMToolDef {
 /** 试用版仅允许的基础工具 */
 const BASIC_TOOL_NAMES = new Set([
   ...SEND_TOOLS,
+  'x.list_email_configs',
+  'x.set_email_config',
+  'x.list_email_imap_config',
+  'x.set_email_imap_config',
+  'x.check_email',
   ...SPACE_TOOL_NAMES,
   'x.ask_user',
   'x.create_agent',
@@ -47,7 +52,7 @@ const BASIC_TOOL_NAMES = new Set([
   'browser.act',
   'capability.search',
   'capability.load',
-  'web_search',
+  'web_search', 'web_fetch',
   'http_request',
   'html_parse',
   'json_parse',

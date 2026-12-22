@@ -61,6 +61,35 @@ describe('API', () => {
       expect(res.body).not.toHaveProperty('tasks');
       expect(res.body).not.toHaveProperty('auditEntries');
     });
+
+    it('放行与请求 Host 相同的前端 Origin', async () => {
+      const res = await request(app)
+        .get('/api/health')
+        .set('Host', 'x-computer.itoolcloud.cn')
+        .set('Origin', 'https://x-computer.itoolcloud.cn');
+      expect(res.status).toBe(200);
+      expect(res.headers['access-control-allow-origin']).toBe('https://x-computer.itoolcloud.cn');
+    });
+
+    it('拒绝其他站点的 Origin', async () => {
+      const res = await request(app)
+        .get('/api/health')
+        .set('Host', 'x-computer.itoolcloud.cn')
+        .set('Origin', 'https://evil.example');
+      expect(res.status).toBe(200);
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+
+    it('预检请求放行同 Host 的 Origin 并允许凭证', async () => {
+      const res = await request(app)
+        .options('/api/health')
+        .set('Host', 'x-computer.itoolcloud.cn')
+        .set('Origin', 'https://x-computer.itoolcloud.cn')
+        .set('Access-Control-Request-Method', 'GET');
+      expect(res.status).toBe(204);
+      expect(res.headers['access-control-allow-origin']).toBe('https://x-computer.itoolcloud.cn');
+      expect(res.headers['access-control-allow-credentials']).toBe('true');
+    });
   });
 
   describe('GET /api/subscriptions/plans', () => {
@@ -577,6 +606,46 @@ describe('API', () => {
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
     });
+    it('创建 TTL 安全文件夹并在 list 中暴露 ttlSeconds / expiresAt', async () => {
+      const mkdirRes = await anonAgent
+        .post('/api/fs/mkdir')
+        .send({ path: '/安全箱', ttlSeconds: 300 });
+      expect(mkdirRes.status).toBe(200);
+      expect(mkdirRes.body.ttl?.ttlSeconds).toBe(300);
+
+      const writeRes = await anonAgent
+        .post('/api/fs/write')
+        .send({ path: '/安全箱/secret.txt', content: '敏感内容' });
+      expect(writeRes.status).toBe(200);
+
+      const listParent = await anonAgent.get('/api/fs').query({ path: '/' });
+      expect(listParent.status).toBe(200);
+      const dir = listParent.body.entries.find((e: { name: string }) => e.name === '安全箱');
+      expect(dir?.ttlSeconds).toBe(300);
+
+      const listInside = await anonAgent.get('/api/fs').query({ path: '/安全箱' });
+      expect(listInside.status).toBe(200);
+      expect(listInside.body.ttl?.ttlSeconds).toBe(300);
+      const file = listInside.body.entries.find((e: { name: string }) => e.name === 'secret.txt');
+      expect(file?.expiresAt).toBeTruthy();
+      expect(file?.ttlSeconds).toBe(300);
+    });
+    it('ttlSeconds 过小返回 400', async () => {
+      const res = await anonAgent
+        .post('/api/fs/mkdir')
+        .send({ path: '/bad-ttl', ttlSeconds: 10 });
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe('GET /api/fs/ttl-presets', () => {
+    it('返回预设列表', async () => {
+      const res = await anonAgent.get('/api/fs/ttl-presets');
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body.presets)).toBe(true);
+      expect(res.body.presets.length).toBeGreaterThan(0);
+      expect(res.body.minSeconds).toBe(60);
+    });
   });
 
   describe('GET /api/fs/download Range', () => {
@@ -619,9 +688,9 @@ describe('API', () => {
         .get(`/api/fs/archive/${created.body.id}`)
         .set('Range', 'bytes=0-3')
         .buffer(true)
-        .parse((res, cb) => {
+        .parse((res: NodeJS.ReadableStream, cb: (err: Error | null, body: Buffer) => void) => {
           const chunks: Buffer[] = [];
-          res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+          res.on('data', (c: Buffer | string) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
           res.on('end', () => cb(null, Buffer.concat(chunks)));
         });
       expect(ranged.status).toBe(206);

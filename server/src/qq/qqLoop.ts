@@ -1,3 +1,4 @@
+import { qqChannel } from './qqAccounts.js';
 /**
  * QQ 消息处理循环：收到消息后存入 DB、发出 qq_message_received 信号。
  */
@@ -139,7 +140,7 @@ export async function handleQQMessage(
 
   await db.insertChannelMessage(userId, {
     id,
-    channel: 'qq',
+    channel: qqChannel(msg.qqId),
     channelMessageId: msg.messageId,
     fromId: msg.fromId,
     fromName: msg.fromName,
@@ -152,6 +153,7 @@ export async function handleQQMessage(
   broadcastToUser(userId, {
     type: 'qq_channel_message',
     data: {
+      ...(msg.qqId ? {qqId:msg.qqId} : {}),
       id,
       fromId: msg.fromId,
       fromName: msg.fromName,

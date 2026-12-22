@@ -147,3 +147,15 @@ it('fences cancellation after the reply claim and before transport',async()=>{
     expect(f.emitted).toEqual([]);expect(f.sender).toHaveBeenCalledOnce();expect((await f.service.list('owner'))[0].cancelled).toBe(1);
   }finally{await f.close();}
 });
+
+it('warns private QQ once on failure without exposing provider details', async () => {
+  const f = await fixture();
+  try {
+    f.loop.mockRejectedValue(new Error('private diagnostic'));
+    await f.service.enqueueChannel('owner','qq-error','hello',{...f.address(),channel:'qq',targetType:'private'});
+    await waitStatus(f,'needs_attention');
+    await f.service.recover();
+    await f.service.wait();
+    expect(f.emitted).toEqual([{account:'A',text:'这次请求未完成，请稍后重试或在 IM 原会话查看详情。'}]);
+  } finally { await f.close(); }
+});

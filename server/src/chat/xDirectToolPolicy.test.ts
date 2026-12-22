@@ -138,3 +138,9 @@ describe('natural-language channel send discovery', () => {
     expect(resolveIntentPreloadedTools('调用 x.send_whatsapp 发送 WhatsApp 消息')).toEqual(['x.send_whatsapp']);
   });
 });
+
+it('loads mailbox settings and inbox tools separately', () => {
+  expect(resolveIntentPreloadedTools('更新QQ邮箱配置')).toEqual(expect.arrayContaining(['x.set_email_config','x.set_email_imap_config']));
+  expect(resolveIntentPreloadedTools('查一下收件箱')).toContain('x.check_email');
+  expect(resolveIntentPreloadedTools('查一下收件箱')).not.toContain('x.set_email_config');
+});

@@ -181,7 +181,11 @@ export async function resumableDownload(options: ResumableDownloadOptions): Prom
 
   const flush = async () => {
     if (!pending.length) return;
-    const merged = new Blob(pending);
+    const merged = new Blob(pending.map((chunk) => {
+      const copy = new Uint8Array(chunk.byteLength);
+      copy.set(chunk);
+      return copy;
+    }));
     chunks.push(merged);
     pending = [];
     pendingBytes = 0;

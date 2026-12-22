@@ -151,6 +151,7 @@ export function mergePersonalAgentConfig(
         typeof scenariosPatch.idleHoursThreshold === 'number' && Number.isFinite(scenariosPatch.idleHoursThreshold)
           ? Math.max(2, Math.min(168, Math.round(scenariosPatch.idleHoursThreshold)))
           : base.scenarios.idleHoursThreshold,
+      initiative: typeof scenariosPatch.initiative === 'boolean' ? scenariosPatch.initiative : base.scenarios.initiative,
     },
     budget: {
       maxOutreachPerDay:

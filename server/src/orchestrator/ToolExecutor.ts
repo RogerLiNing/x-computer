@@ -32,7 +32,7 @@ import type { MiniAppLogStore } from '../miniAppLogStore.js';
 import { callLLM, callLLMWithTools, callLLMGenerateImage, type LLMToolDef } from '../chat/chatService.js';
 import { resolveLLMCredentials } from '../llm/credentialResolver.js';
 import { serverLogger } from '../observability/ServerLogger.js';
-import { getModelVisibleSkills, getDiscoveredSkills, getSkillContentByName, deleteSkill } from '../skills/discovery.js';
+import { getModelVisibleSkills, getDiscoveredSkills, getSkillContentByName, readSkillSidecar, deleteSkill } from '../skills/discovery.js';
 import { installFromSkillHub, installFromUrl, searchSkillHub } from '../skills/install.js';
 import { getSkillToolsToRegister } from '../skills/skillTools.js';
 import { addMessage as addXProactiveMessage, markRead as markXProactiveRead } from '../x/XProactiveMessages.js';
@@ -68,6 +68,7 @@ import { reminderDefinition,createReminderHandler } from './tools/reminder.js';
 import { spaceToolDefinitions, createSpaceHandlers } from './tools/space.js';
 import { withSpaceFolders } from '../spaces/SpaceAwareFS.js';
 import { grepDefinition, createGrepHandler } from './tools/grep.js';
+import { webFetchDefinition, webFetch } from './tools/webFetch.js';
 import { webSearchDefinition, createWebSearchHandler } from './tools/webSearch.js';
 import { httpRequestDefinition, createHttpRequestHandler } from './tools/httpRequest.js';
 import { assertPublicHttpUrl, safeFetch } from '../security/ssrf.js';
@@ -1683,6 +1684,7 @@ export class ToolExecutor {
       if (handler) this.register(def, handler);
     }
     this.register(grepDefinition, createGrepHandler(deps));
+    this.register(webFetchDefinition, webFetch);
     this.register(webSearchDefinition, createWebSearchHandler(deps));
     this.register(httpRequestDefinition, createHttpRequestHandler(deps));
     this.register(htmlParserDefinition, createHtmlParserHandler(deps));
@@ -2179,11 +2181,13 @@ export class ToolExecutor {
           };
         }
         const skillPath = `skills/${skill.dirName}`;
+        const adaptation = readSkillSidecar(name, 'X-COMPUTER.md', userId)?.trim();
         const block = [
           `<skill_content name="${skill.name}">`,
           `# Skill: ${skill.name}`,
           '',
           skill.content.trim(),
+          ...(adaptation ? ['', '## X-Computer 适配说明', '', adaptation] : []),
           '',
           `## Skill 所在位置（沙箱内）`,
           `- **目录路径**: \`${skillPath}/\`（相对沙箱根）`,

@@ -275,3 +275,24 @@ describe('Agent execution lifecycle', () => {
     })).rejects.toThrow('尚未完成');
   });
 });
+
+it('checkpoints a plan before dispatch and keeps planning metadata out of tool input', async () => {
+  const { orchestrator, execute } = createOrchestrator();
+  const plan: import('./executionPlan.js').PlanStep[] = [];
+  const steps = ['检查资料','核对结果'].map(title => ({ title, tool: tool.name }));
+  vi.mocked(callLLMWithTools)
+    .mockResolvedValueOnce({content:'',toolCalls:[{id:'first',name:tool.name,arguments:{_executionPlan:steps}}]})
+    .mockResolvedValueOnce(requested)
+    .mockResolvedValueOnce({content:'完成',toolCalls:[]});
+  let saved = false;
+  await orchestrator.runChatAgentLoop({ messages:input,llmConfig:config,systemPrompt:'',executionPlan:plan,
+    onCheckpoint:async history => {
+      if (history.at(-1)?.tool_calls && !execute.mock.calls.length) {
+        expect(plan).toEqual([{...steps[0],callId:'first'},steps[1]]);
+        saved = true;
+      }
+    } });
+  expect(saved).toBe(true);
+  expect(execute.mock.calls[0][0].toolInput).toEqual({});
+  expect(plan[1].callId).toBe('call-1');
+});

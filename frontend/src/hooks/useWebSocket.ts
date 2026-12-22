@@ -186,7 +186,7 @@ export function useWebSocket() {
 
       case 'qq_channel_message':
         window.dispatchEvent(new CustomEvent('x:qq-channel-message', { detail: msg.data }));
-        if (msg.data?.fromId && msg.data.fromId !== 'self') notifyIncomingBotMessage('channel-qq');
+        if (msg.data?.fromId && msg.data.fromId !== 'self') notifyIncomingBotMessage(msg.data.qqId ? 'channel-qq:'+msg.data.qqId : 'channel-qq');
         break;
 
       case 'im_group_created':

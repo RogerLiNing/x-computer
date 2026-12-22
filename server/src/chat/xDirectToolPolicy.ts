@@ -28,6 +28,13 @@ export function resolveRequestedTextArtifactPath(userMessage: string | undefined
 export function resolveIntentPreloadedTools(userMessage: string | undefined): string[] {
   const message = String(userMessage ?? '');
   const tools: string[] = [];
+  if (/邮箱|邮件|收件箱|收信|发信|smtp|imap|@qq\.com|x\.(?:set|list|check)_email/i.test(message)) {
+    tools.push('x.list_email_configs', 'x.list_email_imap_config');
+    if (/配置|设置|更新|修改|更换|添加|绑定|授权码|smtp|imap|x\.set_email/i.test(message)) {
+      tools.push('x.set_email_config', 'x.set_email_imap_config');
+    }
+    if (/收件箱|收信|查|读取|拉取|同步|刷新|更新|check_email/i.test(message)) tools.push('x.check_email');
+  }
   const send = /x\.send_(email|qq|whatsapp|telegram|discord|slack)\b/i.exec(message)?.[1]?.toLowerCase();
   if (send) tools.push(`x.send_${send}`);
   if (/发送|发给|发到|发条|发一(?:条|封)|发消息|发邮件|\bsend\b/i.test(message)) {

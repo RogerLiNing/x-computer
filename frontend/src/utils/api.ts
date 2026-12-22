@@ -17,6 +17,7 @@ import type { ToolCallRecord } from '@/components/shared';
 export interface ChatRunArtifact { path: string; name: string; size: number; ownerName?:string }
 export type ChatRunStatus = 'running' | 'stopping' | 'completed' | 'paused' | 'interrupted' | 'failed' | 'blocked';
 export interface ChatRunSnapshot {
+  executionPlan?: Array<{tool:string; title:string; callId?:string}>;
   userQuestion?: { id: string; toolCallId: string; question: string; options: string[]; status: 'pending' | 'answered' | 'cancelled'; answer?: string };
   sendApproval?: { sender?: { accountId: string; label: string }; id: string; toolCallId: string; toolName: string; input: Record<string, string>; hash: string;
     expiresAt: number; status: 'pending' | 'approved' | 'executing' | 'completed' | 'rejected' };
@@ -50,6 +51,8 @@ export interface AssistantWorkbenchData {
 }
 export interface ChatRunStarted extends Partial<ChatRunSnapshot> { runId: string; sessionId: string; status: ChatRunStatus; serverPersisted: true }
 export interface ChatAgentResult {
+  toolCalls?: ToolCallRecord[];
+  executionPlan?: ChatRunSnapshot['executionPlan'];
   content: string;
   loadedToolNames?: string[];
   runId?: string;
@@ -235,6 +238,10 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export interface UsageTotals { calls: number; promptTokens: number; completionTokens: number; costUsd: number | null }
 
+export interface QQProfile {
+  id:string; appId:string; name:string; description:string; avatar:string; enabled:boolean; sandbox:boolean; status:string;
+}
+const qqPath = (action:string,id='') => '/qq/'+action+(id?'?qqId='+encodeURIComponent(id):'');
 export const api = {
   // Mode
   getMode: () => request<{ mode: string }>('/mode'),
@@ -397,6 +404,7 @@ export const api = {
           eventReports: boolean;
           idleCare: boolean;
           idleHoursThreshold: number;
+          initiative: boolean;
         };
         budget: {
           maxOutreachPerDay: number;
@@ -418,6 +426,9 @@ export const api = {
         lastMorningBriefingDate?: string | null;
         lastEveningReviewDate?: string | null;
         lastIdleCareAt?: number | null;
+        lastInitiativeCheckAt?: number | null;
+        lastUserMessage?: string | null;
+        deliveredOpportunityKeys?: string[];
         dedicatedSessionId?: string | null;
         followUps: Array<{
           id: string;
@@ -433,7 +444,7 @@ export const api = {
         }>;
         outreachHistory: Array<{
           id: string;
-          kind: 'follow_up' | 'morning_briefing' | 'evening_review' | 'event_report' | 'idle_care';
+          kind: 'follow_up' | 'morning_briefing' | 'evening_review' | 'event_report' | 'idle_care' | 'initiative';
           priority: 'low' | 'normal' | 'urgent';
           title: string;
           content: string;
@@ -492,8 +503,8 @@ export const api = {
       body: JSON.stringify({ feedback, ...options }),
     }),
 
-  personalAgentTrigger: (kind: 'morning_briefing' | 'evening_review' | 'follow_up' | 'idle_care') =>
-    request<{ ok: boolean; record: unknown }>('/personal-agent/trigger', {
+  personalAgentTrigger: (kind: 'morning_briefing' | 'evening_review' | 'follow_up' | 'idle_care' | 'initiative') =>
+    request<{ ok: boolean; record: { id: string; title: string; content: string } | null }>('/personal-agent/trigger', {
       method: 'POST',
       body: JSON.stringify({ kind }),
     }),
@@ -1160,8 +1171,15 @@ export const api = {
   getWorkspacePath: () =>
     request<{ path: string }>('/fs/workspace-path'),
 
-  createDir: (path: string) =>
-    request('/fs/mkdir', { method: 'POST', body: JSON.stringify({ path }) }),
+  createDir: (path: string, options?: { ttlSeconds?: number }) =>
+    request<{ success: boolean; path: string; ttl?: { ttlSeconds: number; createdAt: string } }>('/fs/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({ path, ...(options?.ttlSeconds != null ? { ttlSeconds: options.ttlSeconds } : {}) }),
+    }),
+
+  /** TTL 安全文件夹预设（进入后到期自动删除） */
+  getTtlPresets: () =>
+    request<{ presets: { seconds: number; label: string }[]; minSeconds: number; maxSeconds: number }>('/fs/ttl-presets'),
 
   deleteFile: (path: string) =>
     request('/fs/delete', { method: 'POST', body: JSON.stringify({ path }) }),
@@ -1547,7 +1565,8 @@ export const api = {
       userMessage?: { content: string; images?: string[]; attachedFiles?: Array<{ name: string; path: string }> };
     },
     onToolEvent: (event: { type: string; id?: string; toolName?: string; input?: object; output?: unknown; error?: string; duration?: number }) => void,
-    opts?: AbortSignal | { signal?: AbortSignal; onContentChunk?: (chunk: string) => void; onRunStarted?: (run: ChatRunStarted) => void },
+    opts?: AbortSignal | { signal?: AbortSignal; onContentChunk?: (chunk: string) => void; onRunStarted?: (run: ChatRunStarted) => void;
+      onPlan?: (update: Pick<ChatRunSnapshot, 'id' | 'updatedAt' | 'executionPlan'>) => void },
   ): Promise<ChatAgentResult> => {
     const optsObj = opts && typeof opts === 'object' && !('aborted' in opts) ? opts : { signal: opts as AbortSignal | undefined };
     const signal = optsObj.signal;
@@ -1586,6 +1605,8 @@ export const api = {
                 const obj = JSON.parse(data);
                 if (eventType === 'run_started') {
                   optsObj.onRunStarted?.(obj);
+                } else if (eventType === 'execution_plan') {
+                  optsObj.onPlan?.(obj);
                 } else if (eventType === 'tool_start') {
                   onToolEvent({ type: 'tool_start', id: obj.id, toolName: obj.toolName, input: obj.input });
                 } else if (eventType === 'tool_complete') {
@@ -1787,20 +1808,23 @@ export const api = {
     request<{ ok: boolean; messages: Array<{ id: string; fromId: string; fromName?: string; chatId?: string; text?: string; timestamp?: number; isGroup: boolean }>; error?: string }>(`/slack/inbox?limit=${limit}`),
 
   // ── QQ 渠道
-  getQQStatus: () =>
-    request<{ ok: boolean; enabled: boolean; status: string; botInfo?: { id?: string; username?: string }; dmPolicy?: string; groupPolicy?: string; selfOpenid?: string | null; error?: string }>('/qq/status'),
-  qqConnect: () =>
-    request<{ ok: boolean; error?: string }>('/qq/connect', { method: 'POST' }),
+  listQQProfiles: () => request<{accounts:QQProfile[]}>('/qq/accounts'),
+  saveQQProfile: (body: Omit<QQProfile,'id'|'status'> & {secret:string;edit:boolean}) =>
+    request<{id:string}>('/qq/accounts',{method:'POST',body:JSON.stringify(body)}),
+  getQQStatus: (id='') =>
+    request<{ ok: boolean; enabled: boolean; status: string; botInfo?: { id?: string; username?: string }; dmPolicy?: string; groupPolicy?: string; selfOpenid?: string | null; error?: string }>(qqPath('status',id)),
+  qqConnect: (id='') =>
+    request<{ ok: boolean; error?: string }>(qqPath('connect',id), { method: 'POST' }),
   qqDisconnect: () =>
     request<{ ok: boolean; error?: string }>('/qq/disconnect', { method: 'POST' }),
-  getQQInbox: (limit = 20) =>
-    request<{ ok: boolean; messages: Array<{ id: string; fromId: string; fromName?: string; chatId?: string; text?: string; timestamp?: number; isGroup: boolean }>; error?: string }>(`/qq/inbox?limit=${limit}`),
-  qqSendMessage: (body: { text: string; targetId?: string; targetType?: 'private' | 'group' }) =>
+  getQQInbox: (limit = 20,id='') =>
+    request<{ ok: boolean; messages: Array<{ id: string; fromId: string; fromName?: string; chatId?: string; text?: string; timestamp?: number; isGroup: boolean }>; error?: string }>(`/qq/inbox?limit=${limit}&qqId=${encodeURIComponent(id)}`),
+  qqSendMessage: (body: { qqId?:string; text: string; targetId?: string; targetType?: 'private' | 'group' }) =>
     request<{
       ok: boolean;
       message?: { id: string; fromId: string; fromName?: string; chatId?: string; text?: string; timestamp?: number; isGroup: boolean };
       error?: string;
-    }>('/qq/send', { method: 'POST', body: JSON.stringify(body) }),
+    }>(qqPath('send',body.qqId), { method: 'POST', body: JSON.stringify(body) }),
 
   /** 获取单个配置 */
   getUserConfigKey: (key: string) =>
@@ -1999,6 +2023,7 @@ export const api = {
         status: 'running' | 'waiting_user' | 'completed' | 'failed';
         members: Array<{ id: string; name: string; avatar: string; role: string; kind: 'supervisor' | 'bot' | 'user' }>;
         plan: Array<{
+          toolCalls?: ToolCallRecord[];
           id: string;
           botId: string;
           botName: string;
@@ -2011,6 +2036,8 @@ export const api = {
         messages: Array<{
           id: string;
           groupId: string;
+          stepId?: string;
+          toolCalls?: ToolCallRecord[];
           senderId: string;
           senderName: string;
           senderAvatar: string;
@@ -2043,6 +2070,10 @@ export const api = {
     request<{
       group: Awaited<ReturnType<typeof api.listWorkGroups>>['groups'][number];
     }>('/im/groups', { method: 'POST', body: JSON.stringify(body) }),
+  workGroupQQ: (groupId: string, revoke = false) =>
+    request<{ command?: string; revoked?: boolean }>(`/im/groups/${encodeURIComponent(groupId)}/qq`, {
+      method: 'POST', body: JSON.stringify({ revoke }),
+    }),
   replyWorkGroup: (groupId: string, content: string) =>
     request<{
       group: Awaited<ReturnType<typeof api.listWorkGroups>>['groups'][number];

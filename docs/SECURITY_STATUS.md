@@ -16,7 +16,7 @@
 | SSRF | 已加固 | `security/ssrf.ts` 覆盖 http_request / hooks / skill URL；节点 http_fetch 轻量拦截 |
 | 授权 | 已加固 | Feature flags / health / logs 需 admin；审计任务归属；封禁踢 session |
 | 分享链接 | 已加固 | 强制 `SHARE_SECRET`；token 吊销；HTML 导出转义 |
-| CORS / CSP | 已加固 | Origin 白名单；主站 CSP meta；预览 postMessage 绑定 origin |
+| CORS / CSP | 已加固 | Origin 白名单，并放行与请求 Host 相同的 HTTPS Origin；主站 CSP meta；预览 postMessage 绑定 origin |
 | 匿名沙箱 | 已加固 | 匿名独立 cookie 沙箱键，禁止回落共享全局根 |
 | 敏感配置 | 已加固 | 消息渠道 token GET 脱敏；App 公开读 token 存 hash |
 
@@ -26,7 +26,7 @@
 
 1. `container.enabled=true`（否则无法启动）
 2. 设置强随机 `SHARE_SECRET`、`SERVER_CREDENTIALS_KEY`（或可用会话密钥）
-3. 配置 `FRONTEND_URL`（CORS 白名单）
+3. 配置 `FRONTEND_URL`（CORS 白名单）；多个前端域名可再设 `FRONTEND_URLS`
 4. `auth.allowAnonymous=false`（默认）
 5. HTTPS + Secure cookie
 6. 管理员邮箱 `admin.emails`

@@ -41,6 +41,7 @@ export interface ChatRunSnapshot {
   review?: RunReview;
   id: string; sessionId: string; userMessageId: string; assistantMessageId: string;
   status: ChatRunStatus; content: string; error?: string; artifacts: RunArtifact[];
+  executionPlan?: import('../orchestrator/executionPlan.js').PlanStep[];
   toolCalls: RunTool[]; updatedAt: number; conversationUpdatedAt?:number; canResume: boolean;
 }
 export interface RunWorkspace {
@@ -327,7 +328,7 @@ export class ChatRunService {
     return structuredClone({ id: record.id, sessionId: record.sessionId, userMessageId: record.userMessageId,
       assistantMessageId: record.assistantMessageId, status, content: record.content,loadedToolNames:record.loadedToolNames,followup:record.followup,followupRunId:followup?.id,expert:record.expert,expertRuns:expertRuns.length?expertRuns:undefined,inputFiles:record.inputFiles,shellApproval:record.shellApproval,sendApproval:record.sendApproval,userQuestion:record.userQuestion,
       review: !record.channelReplyOnly&&!handoffOnly&&record.status === 'completed' && (review || record.coordination || record.artifacts.length || /写|生成|制作|整理|汇总|报告|方案|分析|交付|任务|帮我/.test(record.userMessage?.content ?? record.messages.at(-1)?.content ?? '')) ? review ?? { status: 'pending' } : review,
-      error: record.error, artifacts:record.artifacts.map(file=>!file.ownerName&&owners.has(file.path)?{...file,ownerName:owners.get(file.path)}:file), toolCalls: record.toolCalls, updatedAt: record.updatedAt,conversationUpdatedAt:Math.max(record.updatedAt,...expertRuns.map(child=>this.records.get(child.id)?.parentReceipt?.at??0)),
+      executionPlan: record.executionPlan, error: record.error, artifacts:record.artifacts.map(file=>!file.ownerName&&owners.has(file.path)?{...file,ownerName:owners.get(file.path)}:file), toolCalls: record.toolCalls, updatedAt: record.updatedAt,conversationUpdatedAt:Math.max(record.updatedAt,...expertRuns.map(child=>this.records.get(child.id)?.parentReceipt?.at??0)),
       canResume: ['paused', 'interrupted', 'failed', 'blocked'].includes(status) && !record.unknownToolOutcome && !this.active.has(record.id) && record.userQuestion?.status !== 'pending' && !['pending','executing'].includes(this.openApproval(record)?.status ?? '') });
   }
 
@@ -1370,7 +1371,7 @@ export class ChatRunService {
         loadedToolNames: record.loadedToolNames,
         toolContext: record.checkpoint.filter((m) => m.role === 'tool').slice(-12).map((m) => m.content).join('\n\n').slice(-30000) }
         : handedOff.length ? {content:'已保存专家后台交办，完成后会带回原对话；当前尚待核对和验收。',stopReason:'completed' as const}
-        : await this.options.orchestrator.runChatAgentLoop({ messages: record.checkpoint, systemPrompt: record.systemPrompt,returnAfterExpertDispatch:!record.expert,
+        : await this.options.orchestrator.runChatAgentLoop({ executionPlan: record.executionPlan ??= [], messages: record.checkpoint, systemPrompt: record.systemPrompt,returnAfterExpertDispatch:!record.expert,
         llmConfig, inputImages, userId: record.userId, runId:record.id, ...this.runWorkspace(record), signal, maxSteps: record.followup?12:record.expert?15:50, allowedToolNames: record.allowedToolNames,
         toolLoadingMode: record.toolLoadingMode, initialLoadedToolNames: record.loadedToolNames ?? record.initialLoadedToolNames,
         blockedToolNames: record.blockedToolNames, automaticTextDelivery: !!record.requestedTextArtifactPath,
@@ -1474,6 +1475,9 @@ export class ChatRunService {
       if (tool) Object.assign(tool, settled); else record.toolCalls.push(settled);
     }
     await this.save(record);
+    if (event.type === 'tool_start' && record.executionPlan?.length) {
+      this.emit(record, 'execution_plan', { id: record.id, updatedAt: record.updatedAt, executionPlan: record.executionPlan });
+    }
     this.emit(record, event.type, event);
   }
 

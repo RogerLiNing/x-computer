@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/utils/api';
-import { MarkdownContent } from '@/components/shared';
+import { ExecutionProgress } from '@/components/shared/ExecutionProgress';
+import { MarkdownContent, ToolCallBlock, type ToolCallRecord } from '@/components/shared';
 import { formatDecisionReply, resolveDecisionChoices } from '@/utils/imGroupDecision';
 import {
   AlertCircle,
@@ -36,6 +37,37 @@ const STEP_STATUS_ICON: Record<string, ReactNode> = {
   failed: <AlertCircle size={12} className="text-rose-400 shrink-0" />,
 };
 
+function MemberActivity({ calls, running = false }: { calls?: ToolCallRecord[]; running?: boolean }) {
+  return <ExecutionProgress calls={calls} running={running}
+    render={call => <ToolCallBlock key={call.id} compact tc={call} />} />;
+}
+
+function SupervisorLink({ groupId }: { groupId: string }) {
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const update = async (revoke: boolean) => {
+    setBusy(true);
+    try {
+      const result = await api.workGroupQQ(groupId, revoke);
+      setMessage(result.command ?? '本群已解绑，未使用的口令已失效。');
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : '操作失败');
+    } finally { setBusy(false); }
+  };
+  return <details className="relative text-xs" onToggle={e => { if (!e.currentTarget.open) setMessage(''); }}>
+    <summary className="cursor-pointer text-sky-300">QQ 主管</summary>
+    <div className="absolute z-20 -right-16 top-7 w-64 space-y-2 rounded-xl border border-white/15 bg-slate-900 p-3 text-gray-200 shadow-xl">
+      <p>生成口令后，5 分钟内私发给已连接的 QQ 机器人。请勿转发。新绑定会替换原项目和联系人。</p>
+      <p>发「主管 进度」查分工，「主管 结果」看答复。发「主管 具体要求」可追问或拍板。</p>
+      {message && <div role="status" className="select-all break-all text-sky-300">{message}</div>}
+      <div className="flex justify-between">
+        <button disabled={busy} onClick={() => void update(false)} className="text-sky-300">生成一次性口令</button>
+        <button disabled={busy} onClick={() => void update(true)}>解除本群绑定</button>
+      </div>
+    </div>
+  </details>;
+}
+
 export function GroupChatWindowApp({ metadata }: Props) {
   const groupId = String(metadata?.groupId ?? '');
   const [group, setGroup] = useState<WorkGroupData | null>(null);
@@ -54,13 +86,17 @@ export function GroupChatWindowApp({ metadata }: Props) {
     });
   }, []);
 
+  const request = useRef(0);
   const load = useCallback(async () => {
     if (!groupId) return;
+    const version = ++request.current;
     try {
       const res = await api.getWorkGroup(groupId);
+      if (version !== request.current) return;
       setGroup(res.group);
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载群聊失败');
+      if (version === request.current) setError(err instanceof Error ? err.message : '加载群聊失败');
     } finally {
       setLoading(false);
     }
@@ -98,7 +134,7 @@ export function GroupChatWindowApp({ metadata }: Props) {
     setCustomDecision('');
     try {
       const res = await api.replyWorkGroup(groupId, text);
-      setGroup(res.group);
+      setGroup(current => current && current.updatedAt > res.group.updatedAt ? current : res.group);
       scrollToBottom();
     } catch (err) {
       setError(err instanceof Error ? err.message : '发送失败');
@@ -140,6 +176,13 @@ export function GroupChatWindowApp({ metadata }: Props) {
     );
   }
 
+  const done = group.plan.filter(step => step.status === 'done').length;
+  const active = group.plan.find(step => step.status === 'running');
+  const memberLabel = (id: string, name: string) => {
+    const bots = group.members.filter(member => member.kind === 'bot');
+    return bots.filter(bot => bot.name === name).length > 1
+      ? name + ' · ' + (bots.findIndex(bot => bot.id === id) + 1) : name;
+  };
   const statusMeta =
     group.status === 'waiting_user'
       ? { label: '等你拍板', cls: 'bg-amber-500/25 text-amber-200 animate-pulse' }
@@ -167,6 +210,7 @@ export function GroupChatWindowApp({ metadata }: Props) {
             目标：{group.goal} · {group.members.length} 人在群
           </div>
         </div>
+        <SupervisorLink key={groupId} groupId={groupId} />
         <button
           type="button"
           onClick={() => setShowSidebar((v) => !v)}
@@ -180,6 +224,18 @@ export function GroupChatWindowApp({ metadata }: Props) {
       {/* 主体：左侧群聊消息 + 右侧成员与分工进度 */}
       <div className="flex-1 flex min-h-0">
         <div className="flex-1 flex flex-col min-w-0">
+          {group.plan.length > 0 && <details key={group.id + group.plan[0].id}
+            open={group.status === 'running' || group.status === 'waiting_user'}
+            className="shrink-0 max-h-36 overflow-auto border-b border-white/10 px-4 py-2 text-xs text-gray-400">
+            <summary className="cursor-pointer text-gray-200">执行计划 · {done}/{group.plan.length}
+              {active && <span className="ml-3 text-sky-300">{memberLabel(active.botId, active.botName)} 正在执行</span>}
+            </summary>
+            {group.plan.map(step => <div key={step.id} className="mt-1.5 flex items-center gap-2">
+              {STEP_STATUS_ICON[step.status]}
+              <span className="shrink-0 text-gray-300">{step.botAvatar} {memberLabel(step.botId, step.botName)}</span>
+              <span className="truncate" title={step.task}>{step.task}</span>
+            </div>)}
+          </details>}
           {/* 等你拍板横幅 */}
           {group.status === 'waiting_user' && group.pendingDecision && decisionChoices && (
             <div className="px-3.5 py-2.5 bg-amber-500/15 border-b border-amber-400/25 space-y-2">
@@ -273,13 +329,14 @@ export function GroupChatWindowApp({ metadata }: Props) {
                   >
                     {m.senderAvatar}
                   </div>
-                  <div className={`max-w-[82%] space-y-1 ${isUser ? 'items-end flex flex-col' : ''}`}>
+                  <div className={`min-w-0 max-w-[90%] space-y-1 ${isUser ? 'items-end flex flex-col' : ''}`}>
                     <div className={`flex items-center gap-1.5 text-[10px] text-desktop-muted ${isUser ? 'flex-row-reverse' : ''}`}>
-                      <span className="font-medium text-desktop-text/85">{m.senderName}</span>
+                      <span className="font-medium text-desktop-text/85 text-xs">{memberLabel(m.senderId, m.senderName)}</span>
                       {badge && (
                         <span className={`px-1.5 py-0.2 rounded text-[9px] ${badge.cls}`}>{badge.label}</span>
                       )}
                     </div>
+                    {m.toolCalls?.length ? <MemberActivity calls={m.toolCalls} /> : null}
                     <div
                       className={`rounded-2xl px-3 py-2 text-xs leading-relaxed break-words ${
                         isUser
@@ -300,11 +357,20 @@ export function GroupChatWindowApp({ metadata }: Props) {
               );
             })}
 
-            {group.status === 'running' && (
-              <div className="flex items-center gap-1.5 text-[11px] text-sky-300 pl-9">
-                <Loader2 size={12} className="animate-spin" />
-                <span>群里的 Bot 正在协作推进任务…</span>
+            {group.plan.filter(step => ['running','waiting_user','failed'].includes(step.status)).map(step => (
+              <div key={step.id} className="flex items-start gap-2">
+                <span className="w-7 text-center">{step.botAvatar}</span>
+                <div className="min-w-0 max-w-[90%]">
+                  <div className="flex items-center gap-2 text-xs">
+                    {memberLabel(step.botId, step.botName)} {STEP_STATUS_ICON[step.status]}
+                    {step.status === 'running' ? '执行中' : step.status === 'failed' ? '已中断' : '等你拍板'}
+                  </div>
+                  <MemberActivity calls={step.toolCalls} running={step.status === 'running'} />
+                </div>
               </div>
+            ))}
+            {group.status === 'running' && !active && (
+              <div className="text-xs text-sky-300 pl-9">🧠 X 主管 · {done === group.plan.length ? '正在汇总交付' : '正在协调分工'}</div>
             )}
 
             {error && (

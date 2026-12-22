@@ -53,7 +53,7 @@ When deploying X-Computer:
 1. **Never commit secrets** — Use environment variables or `{env:VAR_NAME}` placeholders
 2. **Enable container isolation** — Production **refuses to start** unless `container.enabled: true` (or `USE_CONTAINER_ISOLATION=true`); do not use `networkMode: host`
 3. **Set `SHARE_SECRET` and credential keys** — Strong random `SHARE_SECRET`; set `SERVER_CREDENTIALS_KEY` for SSH credential encryption
-4. **Configure `FRONTEND_URL`** — CORS allowlist; do not rely on open CORS
+4. **Configure `FRONTEND_URL`** — CORS allowlist; additional frontends can be listed in `FRONTEND_URLS`. Do not rely on open CORS
 5. **Disable anonymous access** — Keep `auth.allowAnonymous` false in production
 6. **Use HTTPS** — Always deploy behind HTTPS in production
 7. **Keep updated** — Regularly update to the latest version

@@ -10,6 +10,7 @@ const OUTREACH_KIND_LABEL: Record<string, string> = {
   evening_review: '晚间复盘',
   event_report: '动态汇报',
   idle_care: '个人助理',
+  initiative: '主动帮忙',
 };
 
 export function NotificationCenter() {

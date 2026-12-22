@@ -31,7 +31,19 @@ export interface WorkGroupMember {
   kind: 'supervisor' | 'bot' | 'user';
 }
 
+export interface GroupCall {
+  id: string;
+  toolName: 'group.web' | 'group.context' | 'group.generate';
+  input: { target: string };
+  status: 'running' | 'completed' | 'failed';
+  duration?: number;
+  output?: { characters: number };
+  error?: string;
+}
+
 export interface WorkGroupMessage {
+  stepId?: string;
+  toolCalls?: GroupCall[];
   id: string;
   groupId: string;
   senderId: string;
@@ -56,6 +68,7 @@ export interface WorkGroupPlanStep {
   status: 'pending' | 'running' | 'waiting_user' | 'done' | 'failed';
   output?: string;
   qaRounds: number;
+  toolCalls?: GroupCall[];
 }
 
 export type DecisionSelectionMode = 'single' | 'multiple';
@@ -74,6 +87,7 @@ export interface PendingUserDecision {
 }
 
 export interface WorkGroup {
+  qqPrivate?: boolean;
   id: string;
   userId: string;
   title: string;

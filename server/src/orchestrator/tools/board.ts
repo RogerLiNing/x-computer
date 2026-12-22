@@ -468,10 +468,12 @@ export function createBoardHandlers(ctx: {
     if (!host || !user || !pass) throw new Error('x.set_email_config: host、user、pass 必填');
     if (!Number.isFinite(port) || port <= 0 || port > 65535) throw new Error('x.set_email_config: port 须为 1–65535');
     const secure = input.secure !== false;
-    const from = typeof input.from === 'string' ? input.from.trim() : undefined;
+    const label = typeof input.from === 'string' ? input.from.trim() : '';
+    const from = label && !label.includes('@') ? `${JSON.stringify(label)} <${user}>` : label;
     const config = { host, port, secure, user, pass, ...(from ? { from } : {}) };
-    const setResult = setConfig(userId, EMAIL_SMTP_CONFIG_KEY, JSON.stringify(config));
-    if (setResult instanceof Promise) await setResult;
+    const raw = JSON.stringify(config);
+    if (!parseSmtpConfigExport(raw) || pass === '***' || pass === '[REDACTED_SECRET]') throw new Error('SMTP 配置无效，请核对参数和授权码');
+    await setConfig(userId, EMAIL_SMTP_CONFIG_KEY, raw);
     return { ok: true, message: '邮箱配置已保存，可使用 x.send_email 发信' };
   };
 
@@ -539,7 +541,9 @@ export function createBoardHandlers(ctx: {
     if (!Number.isFinite(port) || port <= 0 || port > 65535) throw new Error('x.set_email_imap_config: port 须为 1–65535');
     const secure = input.secure !== false;
     const config = { host, port, secure, user, pass };
-    setConfig(userId, EMAIL_IMAP_CONFIG_KEY, JSON.stringify(config));
+    if (!Number.isInteger(port) || pass === '***' || pass === '[REDACTED_SECRET]' ||
+        (host.toLowerCase() === 'imap.qq.com' && !user.includes('@'))) throw new Error('请核对 IMAP 端口、完整邮箱地址和授权码');
+    await setConfig(userId, EMAIL_IMAP_CONFIG_KEY, JSON.stringify(config));
     return { ok: true, message: 'IMAP 配置已保存，可使用 x.check_email 收信' };
   };
 

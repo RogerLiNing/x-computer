@@ -7,7 +7,8 @@ export type OutreachKind =
   | 'morning_briefing'
   | 'evening_review'
   | 'event_report'
-  | 'idle_care';
+  | 'idle_care'
+  | 'initiative';
 
 export type OutreachPriority = 'low' | 'normal' | 'urgent';
 
@@ -40,6 +41,8 @@ export interface PersonalAgentScenariosConfig {
   idleCare: boolean;
   /** 多少小时无互动后可触发闲时主动关怀 */
   idleHoursThreshold: number;
+  /** 听到新情况后判断是否该主动帮用户办事 */
+  initiative: boolean;
 }
 
 export interface PersonalAgentBudgetConfig {
@@ -118,9 +121,13 @@ export interface OutreachRecord {
 export interface PersonalAgentState {
   version: 1;
   lastInteractionAt?: number | null;
+  lastUserMessage?: string | null;
   lastMorningBriefingDate?: string | null;
   lastEveningReviewDate?: string | null;
   lastIdleCareAt?: number | null;
+  lastInitiativeCheckAt?: number | null;
+  pendingInitiativeCue?: string | null;
+  deliveredOpportunityKeys: string[];
   dedicatedSessionId?: string | null;
   followUps: FollowUpItem[];
   outreachHistory: OutreachRecord[];
@@ -137,6 +144,7 @@ export interface PersonalEventInput {
 
 export const PERSONAL_AGENT_CONFIG_KEY = 'personal_agent_config_v1';
 export const PERSONAL_AGENT_STATE_KEY = 'personal_agent_state_v1';
+export const PERSONAL_AGENT_IM_SESSION_KEY = 'im_bot_session_builtin-personal';
 
 export function createDefaultPersonalAgentConfig(): PersonalAgentConfig {
   return {
@@ -150,6 +158,7 @@ export function createDefaultPersonalAgentConfig(): PersonalAgentConfig {
       eventReports: true,
       idleCare: true,
       idleHoursThreshold: 18,
+      initiative: true,
     },
     budget: {
       maxOutreachPerDay: 6,
@@ -176,9 +185,13 @@ export function createDefaultPersonalAgentState(): PersonalAgentState {
   return {
     version: 1,
     lastInteractionAt: null,
+    lastUserMessage: null,
     lastMorningBriefingDate: null,
     lastEveningReviewDate: null,
     lastIdleCareAt: null,
+    lastInitiativeCheckAt: null,
+    pendingInitiativeCue: null,
+    deliveredOpportunityKeys: [],
     dedicatedSessionId: null,
     followUps: [],
     outreachHistory: [],

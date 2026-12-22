@@ -12,11 +12,12 @@ import { sendQQMessage } from '../qq/qqService.js';
 import { sendTelegramMessage } from '../telegram/telegramService.js';
 import { sendWhatsAppMessage } from '../whatsapp/whatsappService.js';
 import { sendEmail } from '../email/emailService.js';
-import type {
-  OutreachKind,
-  OutreachPriority,
-  PersonalAgentConfig,
-  PersonalAgentState,
+import {
+  PERSONAL_AGENT_IM_SESSION_KEY,
+  type OutreachKind,
+  type OutreachPriority,
+  type PersonalAgentConfig,
+  type PersonalAgentState,
 } from './types.js';
 
 export type ConfigReader = (userId: string, key: string) => string | undefined | Promise<string | undefined>;
@@ -54,6 +55,7 @@ const KIND_BADGE: Record<OutreachKind, string> = {
   evening_review: '🌙 晚间复盘',
   event_report: '⚡ 动态汇报',
   idle_care: '💬 主动关心',
+  initiative: '🔎 主动帮忙',
 };
 
 function parseJsonSafe(raw: string | undefined): Record<string, unknown> | null {
@@ -88,6 +90,14 @@ export class OutreachDispatcher {
   }
 
   private async ensureDedicatedSession(userId: string, state: PersonalAgentState): Promise<string> {
+    const imSessionId = await this.db.getConfig(userId, PERSONAL_AGENT_IM_SESSION_KEY);
+    if (imSessionId) {
+      const imSession = await this.db.getSession(imSessionId);
+      if (imSession && imSession.user_id === userId && !imSession.is_archived) {
+        state.dedicatedSessionId = imSession.id;
+        return imSession.id;
+      }
+    }
     if (state.dedicatedSessionId) {
       const existing = await this.db.getSession(state.dedicatedSessionId);
       if (existing && existing.user_id === userId && !existing.is_archived) {

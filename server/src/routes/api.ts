@@ -1,3 +1,5 @@
+import { startDaily } from '../im-groups/trendingDaily.js';
+import { QQSupervisor } from '../im-groups/QQSupervisor.js';
 import {backgroundAutostartEnabled} from '../config/backgroundRuntime.js';
 import { createHash } from 'node:crypto';
 import { resolveLLMCredentials } from '../llm/credentialResolver.js';
@@ -477,6 +479,46 @@ export function createApiRouter(
     ? new PersonalAgentService({
         db,
         getLLMConfig: (userId) => getLLMConfigForScheduler(userId),
+        readUserMemory: async (userId) => {
+          const mem = await getMemoryServiceForUser(userId);
+          if (!mem) return '';
+          const today = new Date();
+          const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+          const yesterday = new Date(today.getTime() - 24 * 3600_000);
+          const yesterdayKey = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
+          const [todayLog, yesterdayLog, longTerm] = await Promise.all([
+            mem.readDaily(todayKey),
+            mem.readDaily(yesterdayKey),
+            mem.readMemory(),
+          ]);
+          return [todayLog, yesterdayLog, longTerm].filter((part) => part.trim()).join('\n\n').slice(0, 4000);
+        },
+        searchWeb: async (userId, query) => {
+          const { webSearch } = await import('../orchestrator/tools/webSearch.js');
+          const [searchRaw, llmRaw] = await Promise.all([
+            db.getConfig(userId, 'search_config'),
+            db.getConfig(userId, 'llm_config'),
+          ]);
+          const result = await webSearch(
+            { query, numResults: 5 },
+            {
+              userId,
+              getConfig: (key) => (key === 'search_config' ? searchRaw : key === 'llm_config' ? llmRaw : undefined),
+            },
+          );
+          return {
+            notes: (result.results ?? [])
+              .slice(0, 5)
+              .map((item) => `- ${item.title}\n  ${item.snippet}\n  ${item.url}`)
+              .join('\n'),
+            error: result.error,
+          };
+        },
+        appendUserDaily: async (userId, content) => {
+          const mem = await getMemoryServiceForUser(userId);
+          if (!mem) return;
+          await mem.appendDaily(content);
+        },
       })
     : null;
   if (personalAgentService) {
@@ -501,8 +543,18 @@ export function createApiRouter(
         personalAgentService,
       })
     : null;
+  const channelTransport = db ? createChannelReplyTransport(db.getConfig.bind(db)) : undefined;
+  if (backgroundAutostart && messagingEnabled && db && workGroupService && channelTransport && process.env.QQ_TRENDING_DAILY) {
+    startDaily(db,workGroupService,channelTransport,process.env.QQ_TRENDING_DAILY);
+  }
+  const qqSupervisor = messagingEnabled && db && workGroupService && channelTransport
+    ? new QQSupervisor(db, workGroupService, channelTransport) : undefined;
+  if (backgroundAutostart && qqSupervisor) {
+    const chiefUid = process.env.QQ_CHIEF_UID || JSON.parse(process.env.QQ_TRENDING_DAILY || '{}').uid;
+    if (chiefUid) qqSupervisor.start(chiefUid);
+  }
   if (workGroupService) {
-    router.use('/im/groups', createWorkGroupsRouter(workGroupService));
+    router.use('/im/groups', createWorkGroupsRouter(workGroupService, qqSupervisor));
     orchestrator.registerDynamicTool(
       {
         name: 'x.create_work_group',
@@ -666,7 +718,7 @@ export function createApiRouter(
     ]);
   });
 
-  const channelTransport = db ? createChannelReplyTransport(db.getConfig.bind(db)) : undefined;
+
   occurrences = db ? new ScheduledOccurrenceService({
     db, getRuns: () => sharedChatRuns, getSystemPrompt: getSystemPromptForScheduler, sendChannelReply: channelTransport?.send, validateChannelReply: channelTransport?.validate,
     getLLMConfig: getLLMConfigForScheduler, ensureUserMcp: ensureUserMcpForScheduler,
@@ -1184,8 +1236,13 @@ export function createApiRouter(
           saveQQAttachments((await userSandboxManager.getForUser(userId)).sandboxFS, attachments),
       } : {}),
     };
-    setQQMessageHandler((userId, msg) => { void handleQQMessage(qqLoopDeps, userId, msg).catch(() => console.warn('[channel] QQ message not queued')); });
-      if(backgroundAutostart)void reconnectQQForConfiguredUsers(db.getConfig.bind(db), () => db.getUserIdsWithConfigKey('qq_config'));
+    setQQMessageHandler((userId, msg) => {
+      void (async () => {
+        if (await qqSupervisor?.handle(userId, msg)) return;
+        await handleQQMessage(qqLoopDeps, userId, msg);
+      })().catch(() => console.warn('[channel] QQ message handling failed'));
+    });
+      if(backgroundAutostart)void reconnectQQForConfiguredUsers(db.getConfig.bind(db), async () => [...new Set([...(await db.getUserIdsWithConfigKey('qq_config')), ...(await db.getUserIdsWithConfigKey('qq_accounts_private'))])]);
     }
   }
 

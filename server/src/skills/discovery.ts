@@ -213,6 +213,62 @@ export function setProjectSkillsRoot(root: string | undefined): void {
   projectSkillsRoot = root;
 }
 
+/** 测试之间复位模块级 skills 根目录，避免互相污染。 */
+export function resetSkillDiscoveryState(): void {
+  skillsRootOverride = undefined;
+  projectSkillsRoot = undefined;
+  getSkillsRootForUser = undefined;
+}
+
+function isDirectory(dir: string): boolean {
+  try {
+    return fs.existsSync(dir) && fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function directoryHasSkill(dir: string): boolean {
+  if (!isDirectory(dir)) return false;
+  try {
+    return discoverSkills(dir).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 解析仓库内置 skills 目录。
+ * 开发时 server 工作区的 cwd 是 server/，技能在上一级仓库根目录。
+ * 只有目录里至少能发现一个 Skill 才算有效，避免空的 cwd/skills 挡住回退。
+ */
+export function resolveBuiltinSkillsRoot(cwd = process.cwd()): string {
+  const resolvedCwd = path.resolve(cwd);
+  const candidates = [path.join(resolvedCwd, 'skills')];
+  if (path.basename(resolvedCwd) === 'server') {
+    candidates.push(path.resolve(resolvedCwd, '..', 'skills'));
+  }
+  for (const root of candidates) {
+    if (directoryHasSkill(root)) return root;
+  }
+  return candidates[0];
+}
+
+function extraSkillRoots(cwd = process.cwd()): string[] {
+  const resolvedCwd = path.resolve(cwd);
+  const roots = [
+    path.join(resolvedCwd, '.claude', 'skills'),
+    path.join(resolvedCwd, '.agents', 'skills'),
+  ];
+  if (path.basename(resolvedCwd) === 'server') {
+    roots.push(
+      path.resolve(resolvedCwd, '..', '.claude', 'skills'),
+      path.resolve(resolvedCwd, '..', '.agents', 'skills'),
+    );
+  }
+  return roots.filter((root) => isDirectory(root));
+}
+
 /** 设置登录用户沙箱内的 skills 路径获取函数；传入 userId 返回 users/{id}/workspace/skills */
 export function setGetSkillsRootForUser(fn: ((userId: string) => string) | undefined): void {
   getSkillsRootForUser = fn;
@@ -227,45 +283,66 @@ export function getSkillsRoot(userId?: string): string {
     return getSkillsRootForUser(userId);
   }
   if (skillsRootOverride) return skillsRootOverride;
-  const cwd = process.cwd();
-  const candidates = [path.join(cwd, 'skills'), path.join(cwd, '..', 'skills')];
-  for (const root of candidates) {
-    if (fs.existsSync(root) && fs.statSync(root).isDirectory()) return root;
-  }
-  return candidates[0];
+  return resolveBuiltinSkillsRoot();
 }
 
 /** 返回主工作区 skills 根目录（不考虑 userId），供 skill.install、deleteSkill 等使用 */
 function getMainSkillsRoot(): string {
   if (skillsRootOverride) return skillsRootOverride;
-  const cwd = process.cwd();
-  const candidates = [path.join(cwd, 'skills'), path.join(cwd, '..', 'skills')];
-  for (const root of candidates) {
-    if (fs.existsSync(root) && fs.statSync(root).isDirectory()) return root;
+  return resolveBuiltinSkillsRoot();
+}
+
+/** 把项目内置技能复制到用户沙箱，便于 file.read / shell.run 访问附件。已存在的目录不覆盖。 */
+function ensureBuiltinSkillsCopied(userId?: string): void {
+  if (!userId || userId === 'anonymous' || !getSkillsRootForUser || !projectSkillsRoot) return;
+  if (!isDirectory(projectSkillsRoot)) return;
+  const destRoot = getSkillsRootForUser(userId);
+  if (path.resolve(destRoot) === path.resolve(projectSkillsRoot)) return;
+  try {
+    fs.mkdirSync(destRoot, { recursive: true });
+    for (const skill of discoverSkills(projectSkillsRoot)) {
+      const source = path.join(projectSkillsRoot, skill.dirName);
+      const dest = path.join(destRoot, skill.dirName);
+      if (fs.existsSync(dest)) continue;
+      fs.cpSync(source, dest, { recursive: true });
+    }
+  } catch {
+    // 复制失败时仍可从项目内置目录发现和加载
   }
-  return candidates[0];
+}
+
+function skillContentRoots(userId?: string): string[] {
+  ensureBuiltinSkillsCopied(userId);
+  const roots: string[] = [];
+  if (userId && userId !== 'anonymous' && getSkillsRootForUser) {
+    roots.push(getSkillsRootForUser(userId));
+  }
+  roots.push(getMainSkillsRoot());
+  if (projectSkillsRoot && isDirectory(projectSkillsRoot)) {
+    roots.push(projectSkillsRoot);
+  }
+  roots.push(...extraSkillRoots());
+  return [...new Set(roots.map((root) => path.resolve(root)))];
 }
 
 /**
  * 发现当前可用的 Skills 列表。
- * 合并来源（后者覆盖前者）：项目内置 skills → 主工作区 skills → .claude/skills（skillhub 安装目录）→ 用户沙箱 skills。
+ * 合并来源（后者覆盖前者）：.claude/.agents 外部目录 → 项目内置 skills → 主工作区 skills → 用户沙箱 skills。
  * 确保 dev 时（workspaceRoot 为临时目录）X 也能发现仓库中的 Skill。
  */
 export function getDiscoveredSkills(userId?: string): DiscoveredSkill[] {
   const byDir = new Map<string, DiscoveredSkill>();
+  ensureBuiltinSkillsCopied(userId);
 
-  if (projectSkillsRoot && fs.existsSync(projectSkillsRoot) && fs.statSync(projectSkillsRoot).isDirectory()) {
+  // 后者覆盖前者：外部目录 → 项目内置 → 主工作区 → 用户沙箱
+  for (const extraRoot of extraSkillRoots()) {
+    for (const s of discoverSkills(extraRoot)) byDir.set(s.dirName, s);
+  }
+  if (projectSkillsRoot && isDirectory(projectSkillsRoot)) {
     for (const s of discoverSkills(projectSkillsRoot)) byDir.set(s.dirName, s);
   }
   const mainRoot = getMainSkillsRoot();
   for (const s of discoverSkills(mainRoot)) byDir.set(s.dirName, s);
-
-  // Also discover from .claude/skills (skillhub --project installs here) and the Agent Skills location .agents/skills
-  for (const extraRoot of [path.join(process.cwd(), '.claude', 'skills'), path.join(process.cwd(), '.agents', 'skills')]) {
-    if (fs.existsSync(extraRoot) && fs.statSync(extraRoot).isDirectory()) {
-      for (const s of discoverSkills(extraRoot)) byDir.set(s.dirName, s);
-    }
-  }
 
   if (userId && userId !== 'anonymous' && getSkillsRootForUser) {
     const userRoot = getSkillsRootForUser(userId);
@@ -430,17 +507,36 @@ function findSkillInRoot(
  * 查找顺序：用户沙箱 → 主工作区 → 项目内置（后者为 fallback，确保 dev 时能加载）。
  */
 export function getSkillContentByName(skillName: string, userId?: string): { name: string; description: string; content: string; dirName: string } | null {
-  const roots: string[] = [];
-  if (userId && userId !== 'anonymous' && getSkillsRootForUser) {
-    roots.push(getSkillsRootForUser(userId));
-  }
-  roots.push(getMainSkillsRoot());
-  if (projectSkillsRoot && fs.existsSync(projectSkillsRoot)) {
-    roots.push(projectSkillsRoot);
-  }
-  for (const root of roots) {
+  for (const root of skillContentRoots(userId)) {
     const found = findSkillInRoot(root, skillName);
     if (found) return found;
+  }
+  return null;
+}
+
+const SIDECAR_ALLOWLIST = new Set(['X-COMPUTER.md']);
+const MAX_SIDECAR_CHARS = 32_000;
+
+/** 读取 Skill 目录中的附属说明，例如 X-COMPUTER.md。找不到则返回 null。 */
+export function readSkillSidecar(skillName: string, fileName: string, userId?: string): string | null {
+  if (!SIDECAR_ALLOWLIST.has(fileName)) return null;
+  for (const root of skillContentRoots(userId)) {
+    const found = findSkillInRoot(root, skillName);
+    if (!found) continue;
+    const skillDir = path.resolve(root, found.dirName);
+    const sidecarPath = path.resolve(skillDir, fileName);
+    if (!sidecarPath.startsWith(skillDir + path.sep)) return null;
+    try {
+      if (!fs.existsSync(sidecarPath)) return null;
+      const stat = fs.lstatSync(sidecarPath);
+      if (!stat.isFile() || stat.isSymbolicLink()) return null;
+      const realSkillDir = fs.realpathSync(skillDir);
+      const realSidecar = fs.realpathSync(sidecarPath);
+      if (!realSidecar.startsWith(realSkillDir + path.sep)) return null;
+      return fs.readFileSync(realSidecar, 'utf-8').slice(0, MAX_SIDECAR_CHARS);
+    } catch {
+      return null;
+    }
   }
   return null;
 }

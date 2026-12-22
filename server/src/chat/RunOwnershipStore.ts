@@ -18,6 +18,8 @@ export class RunOwnershipStore {
  }
  owns(id:string,kind?:Grant['kind']){const grant=this.held.get(id);return !!grant&&(!kind||kind===grant.kind);}
  private fence(grant:Grant){return `scope_id=? AND user_id=? AND run_id=? AND owner_token=? AND expires_at>${this.clock}`;}
+ /** MySQL 5.7 rejects FOR SHARE; LOCK IN SHARE MODE is the equivalent lock clause. */
+ private shareLock(){return this.sqlite?'':' LOCK IN SHARE MODE';}
  private args(grant:Grant){return [grant.scope,grant.user,grant.run,grant.token];}
  async acquire(user:string,run:string,session:string,kind:Grant['kind']='session'){
   const prior=this.held.get(run);
@@ -53,7 +55,7 @@ export class RunOwnershipStore {
  }
  async notification(run:string,notice:{id:string;body:string;createdAt:number},condition:{controlKey:string;controlValue:string;stateKey:string;stateValue:string}){
   const grant=this.held.get(run);if(!grant)throw new RunOwnershipLostError('缺少通知写入权');
-  await this.db.run(`${this.sqlite?'INSERT OR IGNORE':'INSERT IGNORE'} INTO notifications(id,user_id,type,title,body,link,\`read\`,created_at) SELECT ?,?,'info','助手有新进展',?,'app:x',0,? FROM chat_run_ownership WHERE ${this.fence(grant)} AND EXISTS(SELECT 1 FROM user_config c WHERE c.user_id=? AND c.\`key\`=? AND c.value=?) AND EXISTS(SELECT 1 FROM user_config s WHERE s.user_id=? AND s.\`key\`=? AND s.value=?)${this.sqlite?'':' FOR SHARE'}`,[notice.id,grant.user,notice.body,notice.createdAt,...this.args(grant),grant.user,condition.controlKey,condition.controlValue,grant.user,condition.stateKey,condition.stateValue]);
+  await this.db.run(`${this.sqlite?'INSERT OR IGNORE':'INSERT IGNORE'} INTO notifications(id,user_id,type,title,body,link,\`read\`,created_at) SELECT ?,?,'info','助手有新进展',?,'app:x',0,? FROM chat_run_ownership WHERE ${this.fence(grant)} AND EXISTS(SELECT 1 FROM user_config c WHERE c.user_id=? AND c.\`key\`=? AND c.value=?) AND EXISTS(SELECT 1 FROM user_config s WHERE s.user_id=? AND s.\`key\`=? AND s.value=?)${this.shareLock()}`,[notice.id,grant.user,notice.body,notice.createdAt,...this.args(grant),grant.user,condition.controlKey,condition.controlValue,grant.user,condition.stateKey,condition.stateValue]);
   await this.assert(run);
   const saved=await this.db.queryOne<{user_id:string;body:string;created_at:number}>('SELECT user_id,body,created_at FROM notifications WHERE id=?',[notice.id]);
   if(saved?.user_id!==grant.user||saved.body!==notice.body||Number(saved.created_at)!==notice.createdAt)throw new RunOwnershipLostError('通知尚未保存或编号冲突');
@@ -63,7 +65,7 @@ export class RunOwnershipStore {
  async reserveAiUsage(scope:string,row:{id:string;userId:string;periodStart:number;periodEnd:number;metadata:string;createdAt:number},queue?:{id:string;token:string}){
   const grant=this.held.get(scope);if(!grant||grant.user!==row.userId)throw new RunOwnershipLostError('缺少模型额度写入权');
   const queueArgs=queue?[queue.id,queue.token,row.userId]:[];
-  await this.db.run(`INSERT INTO usage_records (id,user_id,resource_type,amount,period_start,period_end,metadata,created_at) SELECT ?,?,'ai_calls',1,?,?,?,? FROM chat_run_ownership WHERE ${this.fence(grant)}${queue?` AND EXISTS(SELECT 1 FROM model_call_queue q WHERE q.id=? AND q.owner_token=? AND q.user_id=? AND q.status='running' AND q.expires_at>${this.clock})`:''}${this.sqlite?'':' FOR SHARE'}`,[row.id,row.userId,row.periodStart,row.periodEnd,row.metadata,row.createdAt,...this.args(grant),...queueArgs]);
+  await this.db.run(`INSERT INTO usage_records (id,user_id,resource_type,amount,period_start,period_end,metadata,created_at) SELECT ?,?,'ai_calls',1,?,?,?,? FROM chat_run_ownership WHERE ${this.fence(grant)}${queue?` AND EXISTS(SELECT 1 FROM model_call_queue q WHERE q.id=? AND q.owner_token=? AND q.user_id=? AND q.status='running' AND q.expires_at>${this.clock})`:''}${this.shareLock()}`,[row.id,row.userId,row.periodStart,row.periodEnd,row.metadata,row.createdAt,...this.args(grant),...queueArgs]);
   await this.assert(scope);
   const saved=await this.db.queryOne<{user_id:string;amount:number}>('SELECT user_id,amount FROM usage_records WHERE id=?',[row.id]);
   if(saved?.user_id!==row.userId||Number(saved.amount)!==1)throw new RunOwnershipLostError('模型额度尚未保存');
@@ -77,7 +79,7 @@ export class RunOwnershipStore {
  }
  async enqueueModelCall(run:string,row:{id:string;user:string;runId?:string;token:string;limit:number},ttlMs:number){
   const grant=this.held.get(run);if(!grant)throw new RunOwnershipLostError('缺少模型排队写入权');
-  await this.db.run(`INSERT INTO model_call_queue(id,user_id,run_id,owner_token,status,user_limit,expires_at) SELECT ?,?,?,?,'queued',?,${this.clock}+? FROM chat_run_ownership WHERE ${this.fence(grant)}${this.sqlite?'':' FOR SHARE'}`,[row.id,row.user,row.runId??null,row.token,row.limit,ttlMs,...this.args(grant)]);
+  await this.db.run(`INSERT INTO model_call_queue(id,user_id,run_id,owner_token,status,user_limit,expires_at) SELECT ?,?,?,?,'queued',?,${this.clock}+? FROM chat_run_ownership WHERE ${this.fence(grant)}${this.shareLock()}`,[row.id,row.user,row.runId??null,row.token,row.limit,ttlMs,...this.args(grant)]);
   await this.assert(run);
   const saved=await this.db.queryOne<{owner_token:string}>('SELECT owner_token FROM model_call_queue WHERE id=?',[row.id]);
   if(saved?.owner_token!==row.token)throw new RunOwnershipLostError('排队记录尚未保存');
@@ -85,7 +87,7 @@ export class RunOwnershipStore {
  async insert(row:TaskRow){
   const grant=this.held.get(row.id);if(!grant)throw new RunOwnershipLostError('缺少交办写入权');await this.assert(row.id);
   const fields=['id','user_id','domain','title','description','status','steps_json','result_json','metadata_json','created_at','updated_at'] as const;
-  await this.db.run(`${this.sqlite?'INSERT OR IGNORE':'INSERT IGNORE'} INTO tasks (${fields.join(',')}) SELECT ${fields.map(()=>'?').join(',')} FROM chat_run_ownership WHERE ${this.fence(grant)}${this.sqlite?'':' FOR SHARE'}`,[...fields.map(key=>row[key]),...this.args(grant)]);
+  await this.db.run(`${this.sqlite?'INSERT OR IGNORE':'INSERT IGNORE'} INTO tasks (${fields.join(',')}) SELECT ${fields.map(()=>'?').join(',')} FROM chat_run_ownership WHERE ${this.fence(grant)}${this.shareLock()}`,[...fields.map(key=>row[key]),...this.args(grant)]);
   return this.read(row.user_id,row.id);
  }
  async write(row:TaskRow){
@@ -100,7 +102,7 @@ export class RunOwnershipStore {
   const update=[content,tools,id,session,...this.args(grant)];
   if(this.sqlite)await this.db.run(`UPDATE chat_messages SET content=?,tool_calls_json=? WHERE id=? AND session_id=? AND role='assistant' AND EXISTS(SELECT 1 FROM chat_run_ownership WHERE ${this.fence(grant)})`,update);
   else await this.db.run(`UPDATE chat_messages m JOIN chat_run_ownership g ON g.run_id=? SET m.content=?,m.tool_calls_json=? WHERE m.id=? AND m.session_id=? AND m.role='assistant' AND g.scope_id=? AND g.user_id=? AND g.run_id=? AND g.owner_token=? AND g.expires_at>${this.clock}`,[run,...update]);
-  await this.db.run(`${this.sqlite?'INSERT OR IGNORE':'INSERT IGNORE'} INTO chat_messages (id,session_id,role,content,tool_calls_json,created_at) SELECT ?,?,'assistant',?,?,? FROM chat_run_ownership WHERE ${this.fence(grant)}${this.sqlite?'':' FOR SHARE'}`,[id,session,content,tools,this.sqlite?new Date().toISOString():new Date().toISOString().slice(0,19).replace('T',' '),...this.args(grant)]);
+  await this.db.run(`${this.sqlite?'INSERT OR IGNORE':'INSERT IGNORE'} INTO chat_messages (id,session_id,role,content,tool_calls_json,created_at) SELECT ?,?,'assistant',?,?,? FROM chat_run_ownership WHERE ${this.fence(grant)}${this.shareLock()}`,[id,session,content,tools,this.sqlite?new Date().toISOString():new Date().toISOString().slice(0,19).replace('T',' '),...this.args(grant)]);
   await this.assert(run);
   const saved=await this.db.queryOne<{session_id:string;role:string;content:string}>('SELECT session_id,role,content FROM chat_messages WHERE id=?',[id]);
   if(saved?.session_id!==session||saved.role!=='assistant'||saved.content!==content)throw new RunOwnershipLostError('结果消息归属或内容已变化');
