@@ -298,7 +298,7 @@ class UserQQConnection {
     if ((sourceBot && this.bot !== sourceBot) || !config?.enabled) return;
     const isPrivate = type === 'private';
     if (!isAllowed(config, fromId, groupId, isPrivate)) return;
-    if (!text.trim()) return;
+    if (!text.trim() && !attachments.length) return;
 
     this.onMessage(this.userId, {
             origin: captureChannelOrigin(accountId, sessionId, rawConfig),
@@ -317,6 +317,33 @@ class UserQQConnection {
   }
 
   getSendIdentity() { return this.bot && this.running ? createSendIdentity(this.botInfo?.id, this.botInfo?.username, this.sendSessionId) : null; }
+
+  async sendPrivateImage(peer: string, image: Buffer, messageId: string, binding: string, revalidate: () => Promise<void>) {
+    const bot = this.bot;
+    if (!bot || !this.running || !binding || this.getSendIdentity()?.binding !== binding) {
+      throw new SendExecutionDeniedError('QQ 连接已变化，图片未发送');
+    }
+    try {
+      // The installed SDK's C2C builder sets file_type but drops the image bytes.
+      // Use its authenticated client. Upload alone must never trigger an unsolicited send.
+      if (!/^[A-Za-z0-9_-]+$/.test(peer) || !messageId || !image.length || image.length > 10 * 1024 * 1024) return false;
+      const endpoint = '/v2/users/' + peer;
+      const upload = await bot.request.post(endpoint + '/files', {
+        file_type: 1, file_data: image.toString('base64'), srv_send_msg: false,
+      }, {timeout: 30000, maxRedirects: 0});
+      const info = upload.data?.file_info;
+      if (typeof info !== 'string' || !info) return false;
+      await revalidate();
+      if (this.bot !== bot || this.getSendIdentity()?.binding !== binding) return false;
+      const receipt = await bot.request.post(endpoint + '/messages', {
+        msg_type: 7, msg_id: messageId, msg_seq: 1, media: {file_info: info},
+      }, {timeout: 15000, maxRedirects: 0});
+      return !!receipt.data?.id;
+    } catch {
+      // Receipt may have been lost after delivery. Never replay a media send.
+      return false;
+    }
+  }
 
   async sendMessage(target: { type: 'private' | 'group' | 'guild'; id: string }, text: string, expectedBinding?: string): Promise<{ ok: boolean; error?: string }> {
     const bot = this.bot;

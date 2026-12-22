@@ -464,6 +464,18 @@ async function loadLLMConfig(getConfig: (userId: string, key: string) => string 
   }
 }
 
+async function imageModelConfig(ctx: ExecutionContext | undefined, edit: boolean) {
+  const config = ctx?.userId && ctx.getConfig
+    ? await loadLLMConfig(ctx.getConfig, ctx.userId)
+    : loadDefaultConfig().llm_config;
+  const defaults = config?.defaultByModality;
+  const selection = (edit && defaults?.image_edit) || defaults?.image;
+  if (!selection) return ctx?.llmConfig;
+  const provider = config?.providers?.find(p => p.id === selection.providerId);
+  if (!provider) return undefined;
+  return { ...selection, baseUrl: provider.baseUrl, apiKey: provider.apiKey };
+}
+
 async function saveLLMConfig(setConfig: (userId: string, key: string, value: string) => void | Promise<void>, userId: string, config: LLMConfigStored): Promise<void> {
   const r = setConfig(userId, LLM_CONFIG_KEY, JSON.stringify(config));
   if (r instanceof Promise) await r;
@@ -1122,13 +1134,13 @@ export class ToolExecutor {
         name: 'llm.generate_image',
         displayName: '生成图片',
         description:
-          '生成图片并可选保存到沙箱。默认使用大模型配置中的图像模态。传 1–3 张参考图（reference_images 沙箱路径）且使用 DashScope 时，会走千问图像编辑模型以保持人物一致、多图融合等。仅当保存路径在 apps/ 下且设置→多媒体开启「图片生成使用 fal」时用 fal FLUX。',
+          '生成图片并可选保存到沙箱。默认使用大模型配置中的图像模态。传 1–3 张参考图（reference_images 沙箱路径）时，会走 OpenRouter 或 DashScope 图像编辑模型以保持人物一致、多图融合等。仅当保存路径在 apps/ 下且设置→多媒体开启「图片生成使用 fal」时用 fal FLUX。',
         domain: ['chat', 'agent', 'office'],
         riskLevel: 'low',
         parameters: [
           { name: 'prompt', type: 'string', description: '图片描述或编辑指令（如：图1中的人物在教室中教学；游戏资源用 fal 时可加 pixel art, top-down view）', required: true },
           { name: 'path', type: 'string', description: '可选，保存到沙箱的相对路径，如 创作/xxx/image_01.png、apps/<id>/assets/icon.png', required: false },
-          { name: 'reference_images', type: 'array', description: '可选，1–3 张参考图：沙箱路径（如 创作/xxx.png）或公网 URL（http(s)），仅 DashScope 支持，用于人物一致、风格迁移、多图融合等', required: false },
+          { name: 'reference_images', type: 'array', description: '可选，1–3 张参考图：沙箱路径（如 创作/xxx.png）或公网 URL（http(s)），支持 OpenRouter 或 DashScope，用于人物一致、风格迁移、多图融合等', required: false },
         ],
         requiredPermissions: [],
       },
@@ -1165,45 +1177,12 @@ export class ToolExecutor {
           }
         }
         // 使用大模型配置中的图像模态（设置里选的图片模型）
-        let llmConfig = ctx?.llmConfig;
-        const uid = ctx?.userId;
-        const getConfig = ctx?.getConfig;
-        if (uid && getConfig) {
-          const raw = await getConfigValue(getConfig, uid, 'llm_config');
-          if (raw) {
-            try {
-              const config = JSON.parse(raw) as {
-                providers?: Array<{ id: string; baseUrl?: string; apiKey?: string }>;
-                defaultByModality?: {
-                  image?: { providerId: string; modelId: string };
-                  image_edit?: { providerId: string; modelId: string };
-                };
-              };
-              const useImageEdit = refPaths.length >= 1 && refPaths.length <= 3;
-              const imageSel = config.defaultByModality?.image;
-              const imageEditSel = config.defaultByModality?.image_edit;
-              const sel = useImageEdit && imageEditSel ? imageEditSel : imageSel;
-              const providerId = sel?.providerId ?? config.providers?.[0]?.id;
-              const modelId = sel?.modelId ?? '__custom__';
-              const provider = config.providers?.find((p) => p.id === providerId);
-              if (providerId && modelId && provider) {
-                llmConfig = {
-                  providerId,
-                  modelId,
-                  baseUrl: provider?.baseUrl,
-                  apiKey: provider?.apiKey,
-                };
-              }
-            } catch {
-              // 解析失败则继续用 ctx.llmConfig
-            }
-          }
-        }
+        const llmConfig = await imageModelConfig(ctx, refPaths.length > 0);
         if (!llmConfig?.providerId || !llmConfig?.modelId) {
           return { ok: false, error: '未配置大模型（请在设置→大模型中配置并选择图像模态的模型），无法生成图片' };
         }
         let referenceImageUrls: string[] | undefined;
-        if (refPaths.length >= 1 && refPaths.length <= 3 && (llmConfig.baseUrl || '').includes('dashscope.aliyuncs.com')) {
+        if (refPaths.length > 0) {
           const fs = await this.resolveFS(ctx);
           const resolved: string[] = [];
           for (const p of refPaths) {
@@ -1222,7 +1201,8 @@ export class ToolExecutor {
               }
             }
           }
-          if (resolved.length > 0) referenceImageUrls = resolved;
+          if (resolved.length !== refPaths.length) return {ok:false,error:'未能读取全部参考图'};
+          referenceImageUrls = resolved;
         }
         try {
           const result = await callLLMGenerateImage({
@@ -1235,6 +1215,7 @@ export class ToolExecutor {
             ...(referenceImageUrls ? { referenceImageUrls } : {}),
           });
           const images = result?.images ?? [];
+          if (!images.length) return {ok:false,error:'模型没有返回图片'};
           if (savedPath && savedPath.length > 0 && images.length > 0) {
             const fs = await this.resolveFS(ctx);
             if (fs) {
@@ -1270,7 +1251,7 @@ export class ToolExecutor {
         name: 'llm.edit_image',
         displayName: '编辑图片',
         description:
-          '根据 1–3 张参考图与编辑指令生成或编辑图片，用于保持人物一致、多图融合、风格迁移、修改画面等。使用大模型配置中的「图生图/图像编辑」模型（仅 DashScope 千问图像编辑系列支持）。与 llm.generate_image 区别：本工具必须提供参考图；纯文生图请用 llm.generate_image。',
+          '根据 1–3 张参考图与编辑指令生成或编辑图片，用于保持人物一致、多图融合、风格迁移、修改画面等。使用大模型配置中的「图生图/图像编辑」模型（支持 OpenRouter 或 DashScope）。与 llm.generate_image 区别：本工具必须提供参考图；纯文生图请用 llm.generate_image。',
         domain: ['chat', 'agent', 'office'],
         riskLevel: 'low',
         parameters: [
@@ -1296,32 +1277,9 @@ export class ToolExecutor {
         }
         const savedPath = input.path != null ? String(input.path).trim() : undefined;
 
-        let llmConfig = ctx?.llmConfig;
-        const uid = ctx?.userId;
-        const getConfig = ctx?.getConfig;
-        if (uid && getConfig) {
-          const raw = await getConfigValue(getConfig, uid, 'llm_config');
-          if (raw) {
-            try {
-              const config = JSON.parse(raw) as {
-                providers?: Array<{ id: string; baseUrl?: string; apiKey?: string }>;
-                defaultByModality?: { image_edit?: { providerId: string; modelId: string }; image?: { providerId: string; modelId: string } };
-              };
-              const imageEditSel = config.defaultByModality?.image_edit ?? config.defaultByModality?.image;
-              const providerId = imageEditSel?.providerId ?? config.providers?.[0]?.id;
-              const modelId = imageEditSel?.modelId ?? '__custom__';
-              const provider = config.providers?.find((p) => p.id === providerId);
-              if (providerId && modelId && provider) {
-                llmConfig = { providerId, modelId, baseUrl: provider?.baseUrl, apiKey: provider?.apiKey };
-              }
-            } catch {}
-          }
-        }
+        const llmConfig = await imageModelConfig(ctx, true);
         if (!llmConfig?.providerId || !llmConfig?.modelId) {
           return { ok: false, error: '未配置图生图模型（设置→大模型→图生图/图像编辑），无法编辑图片' };
-        }
-        if (!(llmConfig.baseUrl || '').includes('dashscope.aliyuncs.com')) {
-          return { ok: false, error: 'llm.edit_image 当前仅支持 DashScope（阿里千问图像编辑）；请在图生图模态下选择 DashScope 并配置模型' };
         }
 
         const fs = await this.resolveFS(ctx);
@@ -1355,6 +1313,7 @@ export class ToolExecutor {
             referenceImageUrls: dataUrls,
           });
           const images = result?.images ?? [];
+          if (!images.length) return {ok:false,error:'模型没有返回图片'};
           if (savedPath && savedPath.length > 0 && images.length > 0 && fs) {
             const outPath = savedPath.includes('..') ? '图片/edited.png' : savedPath;
             const img = images[0];

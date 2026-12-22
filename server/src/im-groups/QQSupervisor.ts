@@ -1,3 +1,4 @@
+import type { SupervisorMedia, RecentMedia, MediaAction } from './SupervisorMedia.js';
 import type { Note } from './SupervisorTeam.js';
 import { refresh, phases, describe, needsAttention, version, type Register } from './Chief.js';
 import { accountReader } from '../qq/qqAccounts.js';
@@ -9,10 +10,12 @@ import type { WorkGroupService } from './WorkGroupService.js';
 import type { WorkGroup } from './types.js';
 
 type Transport = {
+  sendImage?(uid:string,address:ChannelReplyAddress,image:Buffer,messageId:string): Promise<boolean>;
   validate(uid: string, address: ChannelReplyAddress): Promise<void>;
   send(uid: string, address: ChannelReplyAddress, text: string): Promise<boolean>;
 };
 type Binding = {
+  media?: RecentMedia;
   service?: {address:ChannelReplyAddress; qqId?:string; records:Register; day?:string};
  groupId: string; recentId?: string; brief?: { until: number; rows: BriefRow[] }; peer: string; seen: string[] };
 const key = 'im_qq_supervisor_v1';
@@ -65,7 +68,8 @@ export class QQSupervisor {
   private queues = new Map<string, Promise<unknown>>();
 
   constructor(private db: Pick<AppDatabase, 'getConfig'|'setConfig'>,
-    private groups: Pick<WorkGroupService, 'getGroup'|'listGroups'|'answerQQQuestion'|'postUserReply'|'inferQQIntent'|'createGroup'> & Partial<Pick<WorkGroupService,'writeUpdates'|'inspectProject'|'coordinate'|'manageNotes'>>, private transport: Transport) {}
+    private groups: Pick<WorkGroupService, 'getGroup'|'listGroups'|'answerQQQuestion'|'postUserReply'|'inferQQIntent'|'createGroup'> & Partial<Pick<WorkGroupService,'writeUpdates'|'inspectProject'|'coordinate'|'manageNotes'>>, private transport: Transport,
+    private media?: Pick<SupervisorMedia,'run'|'receive'>) {}
 
   private ownerId?:string;
 
@@ -230,7 +234,7 @@ export class QQSupervisor {
       if (this.codes.get(uid)?.code === text.slice(4).trim()) this.codes.delete(uid);
       return pairing;
     }
-    if (!pairing && msg.attachments?.length) return false;
+    if (msg.attachments?.length && (!this.media || pairing || msg.attachments.some(a=>a.kind!=='file' && a.kind!=='image'))) return false;
     return (await this.enqueue(uid, () => this.process(uid,msg,text))) !== false;
   }
 
@@ -267,6 +271,7 @@ export class QQSupervisor {
     const link = await this.binding(uid,peer);
     const bound = link?.peer === peer ? link : null;
     if (bound?.seen.includes(id)) return;
+    if (msg.attachments?.length && !bound) return false;
     if (text === '主管 解绑' && bound) {
       this.pending.delete(uid + ':' + peer);
       await this.clear(uid,bound.groupId,peer);
@@ -274,14 +279,51 @@ export class QQSupervisor {
     }
     const cfg = JSON.parse(await accountReader(this.db.getConfig.bind(this.db),msg.qqId || '')(uid,'qq_config') || 'null');
     const owner = cfg?.dmPolicy === 'allowlist' && cfg.allowFrom?.length === 1 && cfg.allowFrom[0] === msg.fromId;
-    if (!owner && !bound) return false;
+    if (!owner && (!bound || msg.attachments?.length)) return false;
     // A pairing alone grants one project. Cross-project routing also requires the sole allowed sender.
     const candidates = bound ? (await this.groups.listGroups(uid)).filter(g=>owner || g.id===bound.groupId) : [];
     const contextKey = uid + ':' + peer;
     const pending = this.pending.get(contextKey);
     const previous = pending && pending.until > Date.now() ? pending.text : undefined;
     const rows = bound?.brief && bound.brief.until > Date.now() ? bound.brief.rows : [];
-    const intent = await this.groups.inferQQIntent(uid,text,candidates,bound?.recentId ?? bound?.groupId,previous,rows.map(r=>r.id));
+    const incoming = msg.attachments ?? [];
+    const recent = bound?.media && bound.media.until > Date.now() ? bound.media.paths : [];
+    // Strip ephemeral QQ download credentials and attachment names before routing.
+    const instruction = incoming.length ? text.replace(/<(?:file|image|application|text),[^>]*>/g,'').trim() : text;
+    const media = incoming.length ? {current:true,types:incoming.map(a=>a.kind)}
+      : recent.length ? {current:false,types:recent.map(p=>p.split('.').at(-1) ?? '')} : undefined;
+    const intent = !instruction && incoming.length ? {action:'read' as const}
+      : await this.groups.inferQQIntent(uid,instruction,candidates,bound?.recentId ?? bound?.groupId,previous,rows.map(r=>r.id),media);
+    if (incoming.length || intent?.action==='generate' || intent?.action==='edit' || intent?.action==='read') {
+      if (!owner || !bound || !this.media) return false;
+      const action: MediaAction = intent?.action==='edit' || intent?.action==='generate' ? intent.action : 'read';
+      if (!incoming.length && !recent.length && action==='read') return false;
+      bound.seen = [...bound.seen.slice(-63),id];
+      if (incoming.length) bound.media = undefined;
+      await this.save(uid,bound);
+      this.pending.delete(contextKey);
+      let output;
+      try {
+        const paths = incoming.length ? await this.media.receive(uid,incoming) : recent;
+        if (incoming.length && paths.length !== incoming.length) return send('有附件未能保存，请重新发送。');
+        if (incoming.length) {
+          bound.media = {paths,until:Date.now()+3600000};
+          await this.save(uid,bound);
+        }
+        await this.transport.validate(uid,address);
+        output = await this.media.run(uid,action,instruction,paths);
+      } catch {
+        return send(action==='read' ? '附件读取失败，请检查文件格式、大小或稍后重试。' : '这次没有拿到可用图片，原图未改动。请稍后重试。');
+      }
+      if ((await this.binding(uid,peer))?.peer !== peer) return;
+      if (output.image) {
+        bound.media = {paths:output.paths,until:Date.now()+3600000};
+        await this.save(uid,bound);
+        if (await this.transport.sendImage?.(uid,address,output.image,msg.messageId)) return;
+        return send('图片回执未确认，未重复发送。'+output.text);
+      }
+      return send(output.text);
+    }
     if (!intent) return send('暂时无法确认你的意图，未执行操作，请稍后重试。');
     this.pending.delete(contextKey);
     if (intent.action === 'chat') return false;

@@ -27,6 +27,13 @@ export function createChannelReplyTransport(getConfig: ConfigReader) {
   };
   return {
     validate: async (userId: string, address: ChannelReplyAddress) => { await ready(userId, address); },
+    sendImage: async (userId:string, address:ChannelReplyAddress, image:Buffer, messageId:string) => {
+      if (address.channel !== 'qq' || address.targetType !== 'private' || !messageId) {
+        throw new SendExecutionDeniedError('仅支持回复原 QQ 私聊图片');
+      }
+      const {sender,qqId} = await ready(userId,address);
+      return getQQConnection(userId,getConfig,qqId).sendPrivateImage(address.target,image,messageId,sender.binding,async()=>{ await ready(userId,address); });
+    },
     send: async (userId: string, address: ChannelReplyAddress, text: string, assertActive?: () => Promise<void>): Promise<boolean> => {
       await ready(userId, address);
       await assertActive?.();

@@ -1,4 +1,5 @@
 import { startDaily } from '../im-groups/trendingDaily.js';
+import { SupervisorMedia } from '../im-groups/SupervisorMedia.js';
 import { QQSupervisor } from '../im-groups/QQSupervisor.js';
 import {backgroundAutostartEnabled} from '../config/backgroundRuntime.js';
 import { createHash } from 'node:crypto';
@@ -548,7 +549,14 @@ export function createApiRouter(
     startDaily(db,workGroupService,channelTransport,process.env.QQ_TRENDING_DAILY);
   }
   const qqSupervisor = messagingEnabled && db && workGroupService && channelTransport
-    ? new QQSupervisor(db, workGroupService, channelTransport) : undefined;
+    ? new QQSupervisor(db, workGroupService, channelTransport, userSandboxManager ? new SupervisorMedia(
+        async uid => (await userSandboxManager.getForUser(uid)).sandboxFS,
+        async (uid,mode) => {
+          if (mode === 'chat') return getLLMConfigForScheduler(uid);
+          const selected = loadDefaultConfig().llm_config?.defaultByModality?.[mode];
+          return selected ? getLLMConfigForScheduler(uid,selected) : null;
+        },
+      ) : undefined) : undefined;
   if (backgroundAutostart && qqSupervisor) {
     const chiefUid = process.env.QQ_CHIEF_UID || JSON.parse(process.env.QQ_TRENDING_DAILY || '{}').uid;
     if (chiefUid) qqSupervisor.start(chiefUid);

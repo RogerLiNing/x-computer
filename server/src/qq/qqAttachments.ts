@@ -32,7 +32,7 @@ const KIND_LABEL: Record<QQAttachment['kind'], string> = { file: '文件', image
 /** 只从 QQ 自己的文件域名下载，避免伪造的链接让服务器去访问内网或任意地址。 */
 const ALLOWED_HOST = /(^|\.)(qq\.com|qq\.com\.cn|qpic\.cn|gtimg\.cn|myqcloud\.com)$/i;
 /** raw_message 里附件生成的标记，例如 `<file,size=1,url=…,name=a.docx>`。 */
-const ATTACHMENT_TAG = /<(file|image|video|audio),[^>]*>/g;
+const ATTACHMENT_TAG = /<(file|image|video|audio|application|text),[^>]*>/g;
 
 /** 从 SDK 解析出的消息段里取出附件，丢掉格式不对的项。 */
 export function extractQQAttachments(segments: unknown): QQAttachment[] {
@@ -40,7 +40,9 @@ export function extractQQAttachments(segments: unknown): QQAttachment[] {
   const result: QQAttachment[] = [];
   for (const segment of segments) {
     if (!segment || typeof segment !== 'object') continue;
-    const { type, url, name, size } = segment as Record<string, unknown>;
+    const { type: rawType, url, name, size } = segment as Record<string, unknown>;
+    // The SDK derives type from content_type.split('/')[0] for ordinary documents.
+    const type = rawType === 'application' || rawType === 'text' ? 'file' : rawType;
     if (typeof type !== 'string' || !KINDS.has(type as QQAttachment['kind'])) continue;
     if (typeof url !== 'string' || !url) continue;
     const parsedSize = typeof size === 'number' ? size : typeof size === 'string' ? Number(size) : NaN;
@@ -58,7 +60,8 @@ function safeFileName(attachment: QQAttachment, now: Date): string {
   const raw = attachment.name ? path.posix.basename(attachment.name.replace(/\\/g, '/')) : '';
   // eslint-disable-next-line no-control-regex
   const cleaned = raw.replace(/[\u0000-\u001f<>:"|?*]/g, '_').replace(/^\.+/, '').trim().slice(0, 120);
-  if (cleaned) return cleaned;
+  if (cleaned) return attachment.kind === 'image' && !/\.(?:png|jpe?g|webp|gif)$/i.test(cleaned)
+    ? cleaned + '.jpg' : cleaned;
   const stamp = now.toTimeString().slice(0, 8).replace(/:/g, '');
   return `${KIND_LABEL[attachment.kind]}-${stamp}${DEFAULT_EXT[attachment.kind]}`;
 }
@@ -88,7 +91,7 @@ async function download(attachment: QQAttachment, fetchImpl: typeof fetch, maxBy
   if (attachment.size !== undefined && attachment.size > maxBytes) {
     throw new Error(`文件超过 ${Math.round(maxBytes / 1024 / 1024)}MB，没有保存`);
   }
-  const res = await fetchImpl(checkUrl(attachment.url), { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+  const res = await fetchImpl(checkUrl(attachment.url), { redirect: 'error', signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   if (res.url) checkUrl(res.url); // 跳转后的地址也必须还在 QQ 文件服务器上
   if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}），链接可能已过期`);
   const declared = Number(res.headers.get('content-length'));

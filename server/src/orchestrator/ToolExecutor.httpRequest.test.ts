@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ToolExecutor } from './ToolExecutor.js';
 
+// Keep the public-network fixture independent of VPN/proxy DNS synthetic addresses.
+vi.mock('node:dns/promises', async importOriginal => ({
+  ...await importOriginal<typeof import('node:dns/promises')>(),
+  lookup: vi.fn(async (name: string) => name === 'example.com' ? [{address:'1.1.1.1', family:4}] : []),
+}));
+
 describe('ToolExecutor http.request 真实化', () => {
   let executor: ToolExecutor;
   let fetchMock: ReturnType<typeof vi.fn>;
@@ -44,14 +50,7 @@ describe('ToolExecutor http.request 真实化', () => {
     expect(output?.body).toEqual({ data: 'ok' });
   });
 
-  it('允许 localhost 时发起请求并返回 status/body', async () => {
-    const res = new Response('{"ok":true}', {
-      status: 200,
-      statusText: 'OK',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    fetchMock.mockResolvedValueOnce(res);
-
+  it('在发起网络请求前拒绝环回地址', async () => {
     const step = {
       id: 'step-1',
       taskId: 'task-1',
@@ -64,14 +63,8 @@ describe('ToolExecutor http.request 真实化', () => {
 
     const call = await executor.execute(step, 'container');
 
-    expect(call.error).toBeUndefined();
-    expect(fetchMock).toHaveBeenCalledWith(
-      'http://127.0.0.1:4000/api/health',
-      expect.objectContaining({ method: 'GET' }),
-    );
-    const output = call.output as { status: number; body: unknown };
-    expect(output?.status).toBe(200);
-    expect(output?.body).toEqual({ ok: true });
+    expect(call.error).toContain('禁止访问内网或保留地址');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('缺少 url 时抛出错误', async () => {
