@@ -2698,6 +2698,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
               {msg.role === 'assistant' && (
                 <ExecutionProgress calls={msg.toolCalls}
                   run={chatRun.runs.find(run => run.id === msg.runId || run.assistantMessageId === msg.id)}
+                  running={Boolean((isLoading || chatRun.isRunning) && messages[messages.length - 1]?.id === msg.id)}
                   render={tc => <ToolCallBlock compact key={tc.id} tc={tc} onAction={(text) => setInput(text)} />} />
               )}
               {(msg.content || (msg.role === 'assistant' && isLoading && messages[messages.length - 1]?.id === msg.id)) && (

@@ -911,6 +911,7 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
                   {m.role === 'assistant' && (
                     <ExecutionProgress calls={m.toolCalls}
                       run={chatRun.runs.find(run => run.id === m.runId || run.assistantMessageId === m.id)}
+                      running={Boolean((loading || chatRun.isRunning) && messages[messages.length - 1]?.id === m.id)}
                       render={tc => <ToolCallBlock key={tc.id} tc={tc} />} />
                   )}
                   {(m.content || (m.role === 'assistant' && loading && messages[messages.length - 1]?.id === m.id)) && (

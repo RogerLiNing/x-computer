@@ -6,7 +6,7 @@ it('uses file names and localized actions for current and settled calls', () => 
   expect(describeCall(read)).toMatchObject({action: '已读取', target: '夏季.txt'});
   expect(describeCall({...read, toolName:'file.present',status:'running'}).action).toBe('正在交付');
   expect(describeCall({...read,output:{ok:false}}).action).toBe('读取失败');
-  expect(summarizeCalls([read,read,{...read,toolName:'shell.run'}])).toBe('2 次读取，1 次命令');
+  expect(summarizeCalls([read,read,{...read,toolName:'shell.run'}])).toBe('2 个文件，1 个命令');
 });
 it('keeps raw command lines and tool identifiers out of the activity text', () => {
   expect(describeCall({...read,toolName:'shell.run',input:{command:'sensitive'}}).target).toBe('命令');

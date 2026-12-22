@@ -54,12 +54,21 @@ export function describeCall(call: ToolCallRecord, displayName?: string) {
 }
 
 export function summarizeCalls(calls: ToolCallRecord[]) {
-  const groups = new Map<string, number>();
+  let files = 0;
+  let searches = 0;
+  let commands = 0;
+  let other = 0;
   for (const { toolName } of calls) {
     const verb = actions.get(toolName);
-    const group = verb === '检索' || verb === '搜索' ? '搜索' :
-      toolName === 'shell.run' ? '命令' : verb ?? '其他调用';
-    groups.set(group, (groups.get(group) ?? 0) + 1);
+    if (toolName.startsWith('file.') || verb === '读取' || verb === '写入' || verb === '交付' || verb === '查看目录') files += 1;
+    else if (verb === '检索' || verb === '搜索') searches += 1;
+    else if (toolName === 'shell.run' || toolName === 'python.run' || verb === '运行') commands += 1;
+    else other += 1;
   }
-  return Array.from(groups, ([group, count]) => count + ' 次' + group).join('，');
+  const parts: string[] = [];
+  if (files) parts.push(`${files} 个文件`);
+  if (searches) parts.push(`${searches} 次搜索`);
+  if (commands) parts.push(`${commands} 个命令`);
+  if (other) parts.push(`${other} 次其他调用`);
+  return parts.join('，') || `${calls.length} 次调用`;
 }
