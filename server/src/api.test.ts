@@ -606,6 +606,46 @@ describe('API', () => {
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
     });
+    it('创建 TTL 安全文件夹并在 list 中暴露 ttlSeconds / expiresAt', async () => {
+      const mkdirRes = await anonAgent
+        .post('/api/fs/mkdir')
+        .send({ path: '/安全箱', ttlSeconds: 300 });
+      expect(mkdirRes.status).toBe(200);
+      expect(mkdirRes.body.ttl?.ttlSeconds).toBe(300);
+
+      const writeRes = await anonAgent
+        .post('/api/fs/write')
+        .send({ path: '/安全箱/secret.txt', content: '敏感内容' });
+      expect(writeRes.status).toBe(200);
+
+      const listParent = await anonAgent.get('/api/fs').query({ path: '/' });
+      expect(listParent.status).toBe(200);
+      const dir = listParent.body.entries.find((e: { name: string }) => e.name === '安全箱');
+      expect(dir?.ttlSeconds).toBe(300);
+
+      const listInside = await anonAgent.get('/api/fs').query({ path: '/安全箱' });
+      expect(listInside.status).toBe(200);
+      expect(listInside.body.ttl?.ttlSeconds).toBe(300);
+      const file = listInside.body.entries.find((e: { name: string }) => e.name === 'secret.txt');
+      expect(file?.expiresAt).toBeTruthy();
+      expect(file?.ttlSeconds).toBe(300);
+    });
+    it('ttlSeconds 过小返回 400', async () => {
+      const res = await anonAgent
+        .post('/api/fs/mkdir')
+        .send({ path: '/bad-ttl', ttlSeconds: 10 });
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe('GET /api/fs/ttl-presets', () => {
+    it('返回预设列表', async () => {
+      const res = await anonAgent.get('/api/fs/ttl-presets');
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body.presets)).toBe(true);
+      expect(res.body.presets.length).toBeGreaterThan(0);
+      expect(res.body.minSeconds).toBe(60);
+    });
   });
 
   describe('GET /api/fs/stat', () => {
