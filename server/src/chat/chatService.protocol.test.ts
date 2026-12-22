@@ -29,3 +29,11 @@ describe('provider protocol and endpoint compatibility', () => {
     expect(fetch.mock.calls[0][0]).toBe('https://gateway.example/v1/messages');
   });
 });
+
+it('does not expose reasoning as an answer when the final message is missing', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+    choices: [{ message: { content: null, reasoning_content: 'internal draft' } }],
+  })));
+  await expect(callLLM({providerId:'gateway',modelId:'model',baseUrl:'https://gateway.example/v1',
+    messages:[{role:'user',content:'reply'}]})).rejects.toThrow('模型未返回有效回复');
+});

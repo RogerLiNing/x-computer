@@ -406,7 +406,7 @@ export class QQSupervisor {
     if (intent.action === 'progress') return send(progress(group));
     const request = intent.resumePending && previous ? previous + '\n补充说明：' + text : text;
     if (intent.action === 'question') {
-      const answer = await this.groups.answerQQQuestion(uid,group.id,request,notes);
+      const answer = await this.groups.answerQQQuestion(uid,group.id,request,notes,'query' in intent ? intent.query : undefined);
       return send(answer);
     }
     if (intent.action === 'reply') {

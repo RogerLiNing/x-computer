@@ -462,7 +462,7 @@ it('keeps QQ brief references stable and rejects changed decisions and invisible
   expect(post).not.toHaveBeenCalled();
 });
 
-it.each([null, '{"status":"done","message":"截断', '{"status":"done","message":"【报告信息】…【意见】…"}'])('recovers invalid generation %s and rechecks privately',async invalid=>{
+it.each([null, 'We need answer strict JSON only', '{"status":"done","message":"截断', '{"status":"done","message":"【报告信息】…【意见】…"}'])('recovers invalid generation %s and rechecks privately',async invalid=>{
   const {db}=createFakeDb();
   let generation=0, reviews=0;
   const service=new WorkGroupService({db,broadcast:vi.fn(),llmCall:async ({systemPrompt})=>{
@@ -486,4 +486,82 @@ it('keeps other updates in order when one project cannot generate text',async()=
   const service=new WorkGroupService({db,llmCall,broadcast:vi.fn()});
   const groups=['a','b','c'].map(id=>({id,title:id,messages:[]} as unknown as import('./types.js').WorkGroup));
   expect(await service.writeUpdates('u',groups,{},true)).toEqual(['可以开始了。','','你想选哪天？']);
+});
+
+describe('supervisor public search', () => {
+  const result = {query:'declaude 新闻',total:1,results:[
+    {title:'新闻报道',url:'https://news.example/story',snippet:'可核对的摘要'},
+  ]};
+  async function setup() {
+    const {db}=createFakeDb();
+    await db.setConfig('u','im_work_groups_v1',JSON.stringify([{
+      id:'g',title:'旧日报',goal:'查看 https://github.com/trending',status:'completed',plan:[],members:[],
+      messages:[{senderKind:'user',content:'帮我看看 declaude',senderName:'我'}],
+    }]));
+    const search=vi.fn().mockResolvedValue(result);
+    const llmCall=vi.fn().mockResolvedValueOnce('{"action":"search","query":"declaude 新闻"}')
+      .mockResolvedValue('据报道，出现了相关讨论。');
+    const service=new WorkGroupService({db,broadcast:vi.fn(),llmCall,search});
+    return {service,search,llmCall};
+  }
+
+  it('answers a correction using search evidence without reopening the old project',async()=>{
+    const {service,search,llmCall}=await setup();
+    const answer=await service.answerQQQuestion('u','g','不是仓库，是新闻');
+    expect(search.mock.calls[0][0]).toEqual({query:'declaude 新闻'});
+    expect(llmCall.mock.calls[1][0].userPrompt).toContain('可核对的摘要');
+    expect(answer).toContain('https://news.example/story');
+    const group=await service.getGroup('u','g');
+    expect(group?.status).toBe('completed');
+    expect(group?.messages.at(-1)?.toolCalls?.[0]).toMatchObject({toolName:'web.search',status:'completed'});
+  });
+
+  it('uses a routed query once, resolves citations and ignores invented URLs',async()=>{
+    const {service,search,llmCall}=await setup();
+    llmCall.mockReset().mockResolvedValue('新闻摘要 [1] https://fake.example/');
+    const answer=await service.answerQQQuestion('u','g','查一下最新新闻',[],'declaude 新闻');
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(llmCall).toHaveBeenCalledTimes(1);
+    expect(answer).toContain('检索于');
+    expect(answer).toContain('https://news.example/story');
+    expect(answer).not.toContain('fake.example');
+  });
+
+  it('prevents off-topic searches and respects an explicit offline instruction',async()=>{
+    const {service,search}=await setup();
+    await service.answerQQQuestion('u','g','不要联网，复述旧消息',[],'declaude 新闻');
+    await service.answerQQQuestion('u','g','查一下最新新闻',[],'unrelated 新闻');
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('also handles an IM follow-up with no plan, without fetching the stale URL',async()=>{
+    const {service}=await setup();
+    const group=await service.postUserReply('u','g','查一下 declaude 新闻');
+    expect(group.messages.at(-1)?.content).toContain('https://news.example/story');
+  });
+
+  it('does not send credentials to search or invent results when the provider fails',async()=>{
+    const {service,llmCall,search}=await setup();
+    search.mockRejectedValue(new Error('private details'));
+    const answer=await service.answerQQQuestion('u','g','查一下 declaude 新闻');
+    expect(answer).toContain('搜索失败');
+    expect(answer).not.toContain('private details');
+    llmCall.mockResolvedValueOnce('{"action":"search","query":"secret@example.org"}');
+    await service.answerQQQuestion('u','g','查 secret@example.org');
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a member search and carries the source into the final summary',async()=>{
+    const search=vi.fn().mockResolvedValue(result);
+    const llmCall=vi.fn().mockResolvedValueOnce('{"steps":[{"botId":"virtual-builder","task":"查新闻"}]}')
+      .mockResolvedValueOnce('{"status":"need_search","query":"declaude 新闻"}')
+      .mockResolvedValueOnce('{"status":"done","message":"已核对摘要"}')
+      .mockResolvedValueOnce('新闻要点').mockResolvedValue(null);
+    const service=new WorkGroupService({db:createFakeDb().db,broadcast:vi.fn(),llmCall,search});
+    const group=await service.createGroup('u',{goal:'请查 declaude 新闻',awaitSettlement:true});
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(llmCall.mock.calls[2][0].userPrompt).toContain('可核对的摘要');
+    expect(group.plan[0].toolCalls?.find(c=>c.toolName==='web.search')?.status).toBe('completed');
+    expect(group.messages.at(-1)?.content).toContain('https://news.example/story');
+  });
 });

@@ -810,25 +810,10 @@ async function callOpenAICompatible(opts: {
   }
   noteUsage(providerId, modelId, data?.usage);
 
-  let content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string') {
-    // 尝试从 reasoning_content 获取（某些模型）
-    const reasoningContent = data?.choices?.[0]?.message?.reasoning_content;
-    if (typeof reasoningContent === 'string' && reasoningContent.trim()) {
-      content = reasoningContent;
-    } else {
-      // 记录详细错误信息用于调试
-      serverLogger.error(
-        'chatService/callOpenAICompatible',
-        '模型返回格式异常',
-        `modelId=${modelId} response=${JSON.stringify(data).substring(0, 500)}`
-      );
-      throw new Error('模型未返回有效回复，请检查模型配置和 Base URL');
-    }
-  }
-  // 兼容不支持 reasoning_split 的模型，去除掉掉 <think>标签
-  content = stripThinkTags(content);
-  return content;
+  const content = data?.choices?.[0]?.message?.content;
+  // Reasoning-only responses have no user-facing answer. Never return or log the draft.
+  if (typeof content !== 'string') throw new Error('模型未返回有效回复，请检查模型配置和 Base URL');
+  return stripThinkTags(content);
 }
 
 async function callOpenAICompatibleWithTools(opts: {
