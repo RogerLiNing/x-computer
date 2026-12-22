@@ -237,7 +237,7 @@ x-computer/
 - `email_imap_config`：IMAP 收件箱配置（host, port, secure, user, pass）；QQ 邮箱：imap.qq.com、993
 - `email_from_filter`：发件人过滤，仅处理来自指定邮箱的新邮件；可用 x.set_email_from_filter / x.list_email_from_filter 管理
 - `email_processed_uids`：已处理的邮件 UID 列表（内部使用，用于 email_received 去重）
-- `tool_loading_mode`：工具加载模式。`all`（默认）= 每次加载全部工具；`on_demand` = 仅预置 capability.search/capability.load，X 按需搜索并加载工具，可大幅减少系统提示 token。**工具描述向量库**：capability.search 在用户已配置向量嵌入时使用独立向量集合（`data/tool_vector_index.json`，与记忆向量库分离）做语义检索；工具增删改后下次搜索时自动同步索引。
+- `tool_loading_mode`：工具加载模式。`all` = 每次加载全部工具；默认 `on_demand` = 预置 `capability.search`、`capability.load`、`skill.load`、`context.recall` 等基础工具，其余工具按需搜索加载。按需模式下系统提示只列出当前套餐可调用的 Skill 名称与简述，正文由 `skill.load` 读取。超过 4000 字符的工具结果写入沙箱 `tool-results/`，模型上下文只保留路径和预览，用 `context.recall` 分段回查。**工具描述向量库**：capability.search 在用户已配置向量嵌入时使用独立向量集合（`data/tool_vector_index.json`，与记忆向量库分离）做语义检索；工具增删改后下次搜索时自动同步索引。
 
 **环境变量**：
 - `X_COMPUTER_EMAIL_CHECK_INTERVAL_MS`：邮件检查间隔毫秒数，默认 60000（1 分钟）；设为 30000 可改为 30 秒
@@ -288,6 +288,7 @@ x-computer/
 | POST | /api/chat/generate-image | 图片生成。Body: `{ prompt, providerId, modelId, baseUrl?, apiKey? }`；使用 OpenRouter/OpenAI 兼容接口 `modalities: ["image"]`，返回 `{ content, images: string[] }`（images 为 data URL 或图片 URL） |
 | POST | /api/chat/task-completion-reply | 任务完成后 AI 助手回复。Body: `{ sessionId?, taskId, userMessage?, task: { title?, description?, status?, result?, steps? } }`；用系统设置中的 LLM 生成「任务完成了，根据结果xxxx」风格摘要，返回 `{ content }`。供 ChatApp 在任务完成时追加跟帖。 |
 | GET / POST / PUT / DELETE | /api/chat/sessions、/api/chat/sessions/:id、/api/chat/sessions/:id/messages | 聊天会话与消息 CRUD（按用户隔离）；详见 [CHAT_SESSIONS_PLAN.md](./CHAT_SESSIONS_PLAN.md) |
+| GET | /api/chat/sessions/:id/context-stats | 会话上下文用量分解。`modelContextLimit` 取当前用户默认对话模型在模型目录中的窗口，不再固定为 128K |
 | GET | /api/memory/status | 记忆状态（对齐 OpenClaw status）。Query: `workspaceId?`；返回 `{ vectorEnabled, indexCount, filesInMemory, indexPath, workspaceRoot, lastEmbedError? }` |
 | GET | /api/memory/read | 按路径读记忆文件（对齐 OpenClaw readFile）。Query: `path`（必填，如 memory/2026-02-11.md）、`from?`、`lines?`；返回 `{ text, path }` |
 | GET | /api/memory/recall | 记忆召回（关键词）。Query: `q`, `days`（默认 2），返回 `{ content }` |

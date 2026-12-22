@@ -236,6 +236,14 @@ async function runLearnPromptExtract(params: {
 
 const USE_CONDENSED_SYSTEM_PROMPT = process.env.X_COMPUTER_SYSTEM_PROMPT_CONDENSED !== 'false';
 
+/** 按需模式下只披露 Skill 名称和简述；正文仍由 skill.load 读取。套餐不允许该工具时不注入目录。 */
+async function onDemandSkillCatalog(orchestrator: AgentOrchestrator, userId: string | undefined, onDemand: boolean): Promise<string> {
+  if (!onDemand) return '';
+  const tools = await orchestrator.getLLMToolDefsFiltered(userId);
+  if (!tools.some((tool) => tool.name === 'skill.load')) return '';
+  return formatSkillsSummary(getModelVisibleSkills(userId), true);
+}
+
 /** 统一凭证查找：委托给 credentialResolver，保留 getLLMConfigForScheduler 签名供其他模块使用 */
 async function getLLMConfigForScheduler(
   uid: string,
@@ -861,7 +869,8 @@ export function createChatRouter(
         systemPrompt = baseSystemPrompt
           + (livingContext ? `\n\n${livingContext}` : '')
           + TOOL_USE_MANDATE
-          + MEMORY_TOOL_MANDATE;
+          + MEMORY_TOOL_MANDATE
+          + await onDemandSkillCatalog(orchestrator, userId, onDemand);
       }
       let chatMessages = messages.map((m) => ({
         role: m.role as 'system' | 'user' | 'assistant',
@@ -1070,7 +1079,7 @@ export function createChatRouter(
             : formatCapabilitiesSummary(tools) + formatSkillsSummary(discoveredSkills);
         serverLogger.info(
           'chat/agent/stream',
-          `注入系统提示: toolMode=${toolLoadingMode}${onDemand ? '' : ` capabilities + ${discoveredSkills.length} Skills`}`,
+          `注入系统提示: toolMode=${toolLoadingMode}${onDemand ? ` skills=${discoveredSkills.length}` : ` capabilities + ${discoveredSkills.length} Skills`}`,
         );
         const baseSystemPrompt = getAssembledSystemPrompt({
           scene: sceneId,
@@ -1090,7 +1099,8 @@ export function createChatRouter(
         systemPrompt = baseSystemPrompt
           + (livingContext ? `\n\n${livingContext}` : '')
           + TOOL_USE_MANDATE
-          + MEMORY_TOOL_MANDATE;
+          + MEMORY_TOOL_MANDATE
+          + await onDemandSkillCatalog(orchestrator, userId, onDemand);
       }
       let chatMessages = messages.map((m) => ({
         role: m.role as 'system' | 'user' | 'assistant',

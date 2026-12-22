@@ -1,4 +1,5 @@
 import { planningTools, prepareBatch, type PlanStep } from './executionPlan.js';
+import { spillToolResultForContext } from '../chat/toolResultSpill.js';
 import { canConfigureUserLLM } from '../llm/userConfigAccess.js';
 import { runAgentOnNode } from '../nodes/agentProvider.js';
 import { EventEmitter } from 'events';
@@ -538,7 +539,7 @@ export class AgentOrchestrator extends EventEmitter {
     '上一轮你没有返回任何内容。请直接回答用户，或调用本轮已提供的工具继续；不要调用没有提供给你的工具。';
   private static readonly EMPTY_REPLY_MESSAGE =
     '模型这一轮没有给出回复，任务没有完成。可以点「重试」，或换个说法再交办一次。';
-  private static readonly ON_DEMAND_BASE_TOOLS = ['x.ask_user', 'capability.search', 'web_search', 'web_fetch', 'http_request', 'html_parse', 'json_parse', 'capability.load'];
+  private static readonly ON_DEMAND_BASE_TOOLS = ['x.ask_user', 'capability.search', 'web_search', 'web_fetch', 'http_request', 'html_parse', 'json_parse', 'capability.load', 'skill.load', 'context.recall'];
 
   /**
    * 聊天 Agent 循环：带工具的对话，后端执行工具并循环直至模型不再调用工具，返回最终回复。
@@ -823,7 +824,12 @@ export class AgentOrchestrator extends EventEmitter {
         const receipt=call.output as {ok?:boolean;runId?:string;agentName?:string}|undefined;
         if(call.error||receipt?.ok===false)batchFailed=true;
         if(!call.error&&receipt?.ok===true&&typeof receipt.runId==='string'&&['x.dispatch_agent','x.dispatch_team','x.dispatch_group'].includes(tc.name))handoffs.push(`${receipt.agentName??'专家'}（${receipt.runId}）`);
-        messages.push({ role: 'tool', content: JSON.stringify(toolOutput) ?? 'null', tool_call_id: tc.id });
+        const spillStore = await this.executor.sandboxFSFor(execContext);
+        messages.push({
+          role: 'tool',
+          content: await spillToolResultForContext(spillStore, { toolName: tc.name, callId: tc.id, output: toolOutput }),
+          tool_call_id: tc.id,
+        });
         await checkpoint();
         const duration = Date.now() - start;
         await onToolEvent?.({

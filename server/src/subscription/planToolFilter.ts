@@ -52,6 +52,7 @@ const BASIC_TOOL_NAMES = new Set([
   'browser.act',
   'capability.search',
   'capability.load',
+  'context.recall',
   'web_search', 'web_fetch',
   'http_request',
   'html_parse',

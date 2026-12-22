@@ -71,6 +71,7 @@ import { grepDefinition, createGrepHandler } from './tools/grep.js';
 import { webFetchDefinition, webFetch } from './tools/webFetch.js';
 import { webSearchDefinition, createWebSearchHandler } from './tools/webSearch.js';
 import { httpRequestDefinition, createHttpRequestHandler } from './tools/httpRequest.js';
+import { contextRecallDefinition, createContextRecallHandler } from './tools/contextRecall.js';
 import { assertPublicHttpUrl, safeFetch } from '../security/ssrf.js';
 import { htmlParserDefinition, createHtmlParserHandler } from './tools/htmlParser.js';
 import { jsonParserDefinition, createJsonParserHandler } from './tools/jsonParser.js';
@@ -738,6 +739,11 @@ export class ToolExecutor {
       return withSpaceFolders(sandbox.sandboxFS, uid, this.db, this.userSandboxManager.getBasePath());
     }
     return this.sandboxFS;
+  }
+
+  /** 与工具执行使用同一套用户/智能体沙箱，供超长结果外置。 */
+  sandboxFSFor(context?: ExecutionContext): Promise<SandboxFS | undefined> {
+    return this.resolveFS(context);
   }
 
   // ── Public API ───────────────────────────────────────────
@@ -1687,6 +1693,7 @@ export class ToolExecutor {
     this.register(webFetchDefinition, webFetch);
     this.register(webSearchDefinition, createWebSearchHandler(deps));
     this.register(httpRequestDefinition, createHttpRequestHandler(deps));
+    this.register(contextRecallDefinition, createContextRecallHandler(deps));
     this.register(htmlParserDefinition, createHtmlParserHandler(deps));
     this.register(jsonParserDefinition, createJsonParserHandler(deps));
     this.register(shellRunDefinition, createShellRunHandler(deps));
@@ -2162,7 +2169,7 @@ export class ToolExecutor {
       {
         name: 'skill.load',
         description:
-          '按名称加载一个 Skill 的完整说明与工作流到当前上下文。当任务匹配系统提示中「已发现 Skills」下某条时，调用本工具传入该 skill 的 name，即可将 SKILL.md 正文注入对话；随后请按该 Skill 的说明执行。',
+          '按名称加载一个 Skill 的完整说明与工作流到当前上下文。当任务匹配系统提示中的 Skills 列表时，直接调用本工具并传入该 skill 的 name，即可将 SKILL.md 正文注入对话；随后请按该 Skill 的说明执行。',
         domain: ['chat', 'agent', 'office'],
         riskLevel: 'low',
         parameters: [{ name: 'name', type: 'string', description: 'Skill 名称（与「已发现 Skills」列表中的 name 一致）', required: true }],

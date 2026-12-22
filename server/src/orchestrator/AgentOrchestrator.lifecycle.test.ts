@@ -1,5 +1,9 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentOrchestrator } from './AgentOrchestrator.js';
+import { SandboxFS } from '../tooling/SandboxFS.js';
 import { AuditLogger } from '../observability/AuditLogger.js';
 import { ToolExecutor } from './ToolExecutor.js';
 import { callLLMWithTools } from '../chat/chatService.js';
@@ -86,6 +90,34 @@ describe('Agent execution lifecycle', () => {
     await expect(orchestrator.runChatAgentLoop({ messages:input,llmConfig:config,systemPrompt:'',onCheckpoint:async messages=>{history=messages;} })).rejects.toBeInstanceOf(UncertainToolOutcomeError);
     expect(execute).toHaveBeenCalledTimes(1);expect(callLLMWithTools).toHaveBeenCalledTimes(1);
     expect(history.at(-1)?.tool_calls?.[0].id).toBe('call-1');expect(history.some(message=>message.role==='tool')).toBe(false);
+  });
+  it('keeps oversized tool output in the run event and spills only the model checkpoint', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'x-loop-spill-'));
+    try {
+      const orchestrator = new AgentOrchestrator(new AuditLogger(), new SandboxFS(root));
+      vi.spyOn(orchestrator, 'getLLMToolDefsFiltered').mockResolvedValue([tool]);
+      const executor = Reflect.get(orchestrator, 'executor') as ToolExecutor;
+      const output = { body: '日志'.repeat(3000) };
+      vi.spyOn(executor, 'execute').mockResolvedValue({
+        id: 'result-1', toolName: tool.name, input: {}, output, startedAt: 1, completedAt: 2, runtimeType: 'container',
+      });
+      vi.mocked(callLLMWithTools).mockResolvedValueOnce(requested).mockResolvedValueOnce({ content: '完成', toolCalls: [] });
+      let saved: ChatMessage[] = [];
+      const events: Array<{ type: string; output?: unknown }> = [];
+      await orchestrator.runChatAgentLoop({
+        messages: input, llmConfig: config, systemPrompt: '', toolLoadingMode: 'all',
+        onCheckpoint: async (messages) => { saved = messages; },
+        onToolEvent: (event) => { events.push(event); },
+      });
+      const toolMessage = saved.find((message) => message.role === 'tool');
+      const receipt = JSON.parse(toolMessage?.content ?? '{}') as { spilled?: boolean; path?: string };
+      expect(receipt.spilled).toBe(true);
+      expect(receipt.path).toMatch(/^tool-results\//);
+      expect(events.find((event) => event.type === 'tool_complete')?.output).toEqual(output);
+      expect(await new SandboxFS(root).read(receipt.path!)).toBe(JSON.stringify(output));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
   it('treats an empty allowlist as no tools, and respects restrictions during on-demand loading', async () => {
     for (const mode of ['all', 'on_demand'] as const) {
