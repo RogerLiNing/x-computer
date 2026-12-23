@@ -291,6 +291,8 @@ x-computer/
 | POST | /api/chat/task-completion-reply | 任务完成后 AI 助手回复。Body: `{ sessionId?, taskId, userMessage?, task: { title?, description?, status?, result?, steps? } }`；用系统设置中的 LLM 生成「任务完成了，根据结果xxxx」风格摘要，返回 `{ content }`。供 ChatApp 在任务完成时追加跟帖。 |
 | GET / POST / PUT / DELETE | /api/chat/sessions、/api/chat/sessions/:id、/api/chat/sessions/:id/messages | 聊天会话与消息 CRUD（按用户隔离）；详见 [CHAT_SESSIONS_PLAN.md](./CHAT_SESSIONS_PLAN.md) |
 | GET | /api/chat/sessions/:id/context-stats | 会话上下文用量分解。`modelContextLimit` 取当前用户默认对话模型在模型目录中的窗口，不再固定为 128K |
+
+QQ 私聊里说「看热门仓库」「今日热门」时，主管直接读取 GitHub Trending 和各仓库 README 后回复，不要求用户再补搜索关键词。公开搜索若模型改写了用户没说过的词，改用用户原话检索。
 | GET | /api/memory/status | 记忆状态（对齐 OpenClaw status）。Query: `workspaceId?`；返回 `{ vectorEnabled, indexCount, filesInMemory, indexPath, workspaceRoot, lastEmbedError? }` |
 | GET | /api/memory/read | 按路径读记忆文件（对齐 OpenClaw readFile）。Query: `path`（必填，如 memory/2026-02-11.md）、`from?`、`lines?`；返回 `{ text, path }` |
 | GET | /api/memory/recall | 记忆召回（关键词）。Query: `q`, `days`（默认 2），返回 `{ content }` |

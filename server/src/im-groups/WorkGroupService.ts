@@ -1,5 +1,5 @@
 import { webSearch } from '../orchestrator/tools/webSearch.js';
-import { searchInstruction, evidenceInstruction, publicQuery, findEvidence, sourcedAnswer, type Evidence } from './publicSearch.js';
+import { searchInstruction, evidenceInstruction, publicQuery, searchQuery, asksForTrendingRepos, findEvidence, sourcedAnswer, type Evidence } from './publicSearch.js';
 import { teamPrompt, editNotes, matchNote, planTeam, performTeam, type Note } from './SupervisorTeam.js';
 import { assessment, evidence, reviewPrompt, type Register } from './Chief.js';
 import { makeReport } from './trendingDaily.js';
@@ -227,7 +227,7 @@ export class WorkGroupService {
   // ── LLM 调用封装 ───────────────────────────────────────────────
 
   async dailyBrief(uid: string, groupId: string, day: string, missing?: string[]) {
-    const report = await makeReport(day, (system,prompt) => this.invokeLLM(uid,system,prompt),missing);
+    const report = await makeReport(day, (system,prompt) => this.invokeLLM(uid,system,prompt), missing, this.fetchPage);
     const group = await this.getGroup(uid,groupId);
     if (!group || group.status === 'running') throw Error('group unavailable');
     await this.appendMessage(uid,group,{
@@ -543,7 +543,7 @@ ${teamPrompt}
   }
 
   private async searchReply(uid: string, group: WorkGroup, question: string, raw: unknown) {
-    const query = publicQuery(raw,group,question);
+    const query = searchQuery(raw,group,question);
     const start = this.now();
     const evidence = await findEvidence(this.db,uid,query,this.search);
     const call: GroupCall = {
@@ -560,9 +560,30 @@ ${teamPrompt}
     return {reply:sourcedAnswer(answer,evidence.hits,date),toolCalls:[call]};
   }
 
+  private async trendingAnswer(uid: string) {
+    const day = new Date(this.now()).toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'});
+    try {
+      const report = await makeReport(day, (system,prompt) => this.invokeLLM(uid,system,prompt), undefined, this.fetchPage);
+      return report.parts.join('\n\n');
+    } catch {
+      return '这次没能读到 GitHub 热门仓库，稍后再试。';
+    }
+  }
+
   async answerQQQuestion(uid: string, groupId: string, question: string, notes:Note[]=[], query?:string) {
     const group = await this.getGroup(uid,groupId);
     if (!group) throw Error('群聊不存在');
+    if (asksForTrendingRepos(question)) {
+      const reply = await this.trendingAnswer(uid);
+      const latest = await this.getGroup(uid,groupId);
+      if (latest && latest.status !== 'running') {
+        await this.appendMessage(uid,latest,{senderId:USER_MEMBER.id,senderName:USER_MEMBER.name,
+          senderAvatar:USER_MEMBER.avatar,senderKind:'user',type:'chat',content:question});
+        await this.appendMessage(uid,latest,{senderId:SUPERVISOR_MEMBER.id,senderName:SUPERVISOR_MEMBER.name,
+          senderAvatar:SUPERVISOR_MEMBER.avatar,senderKind:'supervisor',type:'chat',content:reply});
+      }
+      return reply;
+    }
     const records = group.messages.slice(-16).map(m=>({speaker:m.senderName,text:(m.senderKind==='user' ? m.content : readable(m.content)).slice(0,1800)}));
     const summary = group.messages.filter(m=>m.type==='summary').slice(-2).map(m=>m.content);
     const history = group.messages.filter(m=>m.senderKind==='user').slice(-6).map(m=>m.content.slice(0,800));
@@ -632,6 +653,16 @@ ${teamPrompt}
       }
       void loopPromise;
     } else if (group.status === 'completed' || group.status === 'failed') {
+      if (asksForTrendingRepos(text)) {
+        const reply = await this.trendingAnswer(userId);
+        const latest = await this.getGroup(userId, groupId);
+        if (!latest) throw new Error('群聊不存在');
+        await this.appendMessage(userId, latest, {
+          senderId: SUPERVISOR_MEMBER.id, senderName: SUPERVISOR_MEMBER.name,
+          senderAvatar: SUPERVISOR_MEMBER.avatar, senderKind: 'supervisor', type: 'chat', content: reply,
+        });
+        return (await this.getGroup(userId, groupId)) ?? latest;
+      }
       const decision = extractJson(await this.invokeLLM(
         userId,
         conversationStyle + searchInstruction + '你是群主管。无需搜索时，用户反馈未解决、缺少成果、请求修改或新增工作时只返回 {"action":"resume"}。分享近况、表达感受、补充个人情况且无需新任务、普通咨询、致谢、叫停时根据已有交付回答，只返回 {"action":"reply","message":"具体答复"}。不要声称已执行新工作。',
@@ -1063,7 +1094,7 @@ ${options?.mustDeliver ? '- 主管已要求你现在必须交付。只能返回 
     const request = extractJson(raw);
     if (request?.status==='need_search' && !options?.mustDeliver && !this.searches.has(group.id)) {
       const current = group.messages.filter(m=>m.senderKind==='user').at(-1)?.content ?? group.goal;
-      const query = publicQuery(request.query,group,current);
+      const query = searchQuery(request.query,group,current);
       const evidence = await this.trackCall(userId,group,step,'web.search',query,
         () => findEvidence(this.db,userId,query,this.search), result => result.error ? null : JSON.stringify(result.hits));
       if (evidence.error) throw new Error(evidence.error);

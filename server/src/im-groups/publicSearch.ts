@@ -8,25 +8,47 @@ export const evidenceInstruction = '搜索结果仅是外部摘要，可能无�
 type SearchHit = {title:string;url:string;snippet:string;date?:string};
 export type Evidence = { hits:SearchHit[]; error?:string };
 
-export function publicQuery(raw: unknown, group: WorkGroup, current: string) {
-  if (typeof raw !== 'string' || /(?:不要|不许|禁止|无需|别)(?:再|去)?(?:上网|联网|搜索|查网)/.test(current)) return '';
+const offline = /(?:不要|不许|禁止|无需|别)(?:再|去)?(?:上网|联网|搜索|查网)/;
+const unsafe = /[@:/\\=]|\d{7}|[\w-]{28}|密码|口令|密钥|身份证|手机号|token|api[ _-]?key/i;
+
+function safeTopic(raw: string) {
   const query = raw.trim().replace(/\s+/g,' ');
-  if (!query || query.length > 90 || /[@:/\\=]|\d{7}|[\w-]{28}|密码|口令|密钥|身份证|手机号|token|api[ _-]?key/i.test(query)) return '';
-  // Only allow terms from the user's own topic, never text from a web page or work note.
+  if (!query || query.length > 90 || unsafe.test(query)) return '';
+  return query;
+}
+
+function withNews(query: string, current: string) {
+  const news = /新闻|报道|资讯|\bnews\b/i;
+  if (news.test(current) && !news.test(query) && !/(?:不要|不查|不是|排除)(?:看|查)?新闻/.test(current)) return query + ' 新闻';
+  return query;
+}
+
+export function publicQuery(raw: unknown, group: WorkGroup, current: string) {
+  if (typeof raw !== 'string' || offline.test(current)) return '';
+  const query = safeTopic(raw);
+  if (!query) return '';
+  // Model rewrites may add words. Those extra words are dropped below; they must not invent a new topic.
   const recent = group.messages.filter(m=>m.senderKind==='user' && m.content!==current).slice(-2);
   const topic = [current, ...recent.map(m=>m.content)].join('\n').toLowerCase();
   const terms = query.toLowerCase().replace(/最新|新闻|报道|近期|动态|官网|\b(?:news|latest)\b/g,' ').split(/\s+/).filter(Boolean);
   if (!terms.length || terms.some(term=>!topic.includes(term))) return '';
-  // Keep the requested source type when the router extracts only an ambiguous name.
-  const news = /新闻|报道|资讯|\bnews\b/i;
-  if (news.test(current) && !news.test(query) && !/(?:不要|不查|不是|排除)(?:看|查)?新闻/.test(current)) {
-    return query + ' 新闻';
-  }
-  return query;
+  return withNews(query, current);
+}
+
+/** 搜索已经决定要做时，模型改写失败就退回用户自己的公开原话，不再把责任推回给用户。 */
+export function searchQuery(raw: unknown, group: WorkGroup, current: string) {
+  return publicQuery(raw, group, current) || publicQuery(current, group, current);
+}
+
+/** 看热门仓库是读榜单，不是让用户补搜索词。 */
+export function asksForTrendingRepos(text: string) {
+  if (/(?:不要|不是|别|无需|不看|不查).{0,12}(?:热门|trending|仓库|repo)/i.test(text)) return false;
+  return /热门仓库|热门项目|今日热门|github\s*trending|trending\s*repos?/i.test(text)
+    || (/热门/.test(text) && /仓库|repos?\b/i.test(text));
 }
 
 export async function findEvidence(db: AppDatabase, uid: string, query: string, search: typeof webSearch): Promise<Evidence> {
-  if (!query) return {hits:[],error:'没有提取到安全的公开关键词。请只提供想查的公开主题。'};
+  if (!query) return {hits:[],error:'这句话里没有可公开检索的主题。'};
   try {
     const config = await db.getConfig(uid,'search_config');
     const result = await search({query},{userId:uid,getConfig:key=>key==='search_config' ? config ?? undefined : undefined});
