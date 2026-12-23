@@ -118,6 +118,11 @@ export interface OutreachRecord {
   feedback?: OutreachFeedback;
 }
 
+export interface WatchSnapshot {
+  fingerprint: string;
+  checkedAt: number;
+}
+
 export interface PersonalAgentState {
   version: 1;
   lastInteractionAt?: number | null;
@@ -131,6 +136,8 @@ export interface PersonalAgentState {
   dedicatedSessionId?: string | null;
   followUps: FollowUpItem[];
   outreachHistory: OutreachRecord[];
+  /** 关注主题上次看到的结果。首次只记录，之后只在变化时通知。 */
+  watchSnapshots: Record<string, WatchSnapshot>;
 }
 
 export interface PersonalEventInput {
@@ -195,5 +202,6 @@ export function createDefaultPersonalAgentState(): PersonalAgentState {
     dedicatedSessionId: null,
     followUps: [],
     outreachHistory: [],
+    watchSnapshots: {},
   };
 }

@@ -134,7 +134,7 @@ export function SearchLauncher() {
     const intentItem: SearchItem = {
       id: INTENT_ITEM_ID,
       label: `交给助手：${intentText}`,
-      sublabel: '在新对话里开始办这件事',
+      sublabel: '接着当前对话办这件事',
       icon: Sparkles,
       action: () => { handOffIntent(intentText); },
       category: INTENT_CATEGORY,

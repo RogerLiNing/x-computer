@@ -295,14 +295,14 @@ x-computer/
 QQ 私聊里说「看热门仓库」「今日热门」时，主管直接读取 GitHub Trending 和各仓库 README 后回复，不要求用户再补搜索关键词。公开搜索若模型改写了用户没说过的词，改用用户原话检索。
 | GET | /api/memory/status | 记忆状态（对齐 OpenClaw status）。Query: `workspaceId?`；返回 `{ vectorEnabled, indexCount, filesInMemory, indexPath, workspaceRoot, lastEmbedError? }` |
 | GET | /api/memory/read | 按路径读记忆文件（对齐 OpenClaw readFile）。Query: `path`（必填，如 memory/2026-02-11.md）、`from?`、`lines?`；返回 `{ text, path }` |
-| GET | /api/memory/recall | 记忆召回（关键词）。Query: `q`, `days`（默认 2），返回 `{ content }` |
-| POST | /api/memory/recall | 记忆召回（支持向量/混合/多 workspace）。Body: `{ query, days?, topK?, useHybrid?, vectorWeight?, textWeight?, workspaceId?, providerId?, modelId?, baseUrl?, apiKey? }`；传向量配置则向量或混合检索（useHybrid 时 FTS+向量加权），否则关键词 |
+| GET | /api/memory/recall | 记忆召回（关键词）。Query: `q`, `days`（默认 30，最大 90），按本地日期读取每日记录，返回 `{ content }` |
+| POST | /api/memory/recall | 记忆召回（支持向量/混合/多 workspace）。Body: `{ query, days?, topK?, useHybrid?, vectorWeight?, textWeight?, workspaceId?, providerId?, modelId?, baseUrl?, apiKey? }`；传向量配置则向量或混合检索（useHybrid 时 FTS+向量加权），否则关键词。对话请求若未带 `memory`，服务端会按最后一句用户的话补召回 |
 | POST | /api/memory/capture | 记忆捕获。Body: `{ content, type?, workspaceId?, providerId?, modelId?, baseUrl?, apiKey? }`；传向量配置则写入后建向量索引（可指定 workspaceId） |
 | POST | /api/memory/rebuild-index | 从已有 memory/*.md 重建向量索引（batch 嵌入）。Body: `{ providerId, modelId, baseUrl?, apiKey?, workspaceId? }`，返回 `{ indexed, filesFound, fileNames, workspaceRoot, embedError? }` |
 | POST | /api/memory/consider-capture | 自动记忆判断（OpenClaw 式）。Body: `{ userMessage, assistantReply, providerId, modelId, baseUrl?, apiKey?, vectorProviderId?, vectorModelId?, vectorBaseUrl?, vectorApiKey?, workspaceId? }`，传向量配置则写入后建索引（可指定 workspaceId） |
 | GET | /api/personal-agent/state | 个人助理配置、跟进事项与主动消息记录。需登录。打开后会写入默认配置，便于后台巡检覆盖该用户 |
 | PUT | /api/personal-agent/config | 更新个人助理配置。需登录 |
-| POST | /api/personal-agent/trigger | 立即触发晨间简报、晚间复盘、跟进、闲时关怀或主动办事。Body: `{ kind }`。需登录 |
+| POST | /api/personal-agent/trigger | 立即触发晨间简报、晚间复盘、跟进、闲时关怀或主动办事。Body: `{ kind }`。需登录。后台巡检在没有日程、待办和可跟进内容时不发晨间简报或晚间复盘；关注主题约每 8 小时查看一次，首次只记录，结果变化才通知 |
 | POST | /api/signals/emit | 脚本发送信号（监控脚本判断条件满足后调用，唤醒 agent）。Body: `{ signal: string, payload?: object }`；需登录（X-User-Id）。返回 `{ ok, fired, skipped }` |
 | GET | /api/capabilities | 能力列表（内置工具 + 已注册 MCP/Skill），返回 `[{ name, description }]` |
 | GET | /api/skills | 已发现 Skill 列表（项目内置 `skills/` + 工作区/用户沙箱）。需登录 |

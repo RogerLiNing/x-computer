@@ -269,20 +269,67 @@ describe('PersonalAgentService end-to-end', () => {
     await service.observeChatRound({
       userId: 'u1',
       sessionId: 'other-chat',
-      lastUserMessage: 'hi',
+      lastUserMessage: '记得帮我跟进合同盖章',
       assistantReply: '你好',
     });
     const afterChat = await service.getState('u1');
-    expect(afterChat.lastUserMessage).toBe('hi');
+    expect(afterChat.lastUserMessage).toBe('记得帮我跟进合同盖章');
     expect(afterChat.dedicatedSessionId).toBeNull();
 
     const briefing = await service.tickUser('u1');
     expect(briefing?.kind).toBe('morning_briefing');
     expect(briefing?.sessionId).toBe(imSession.id);
-    expect(briefing?.content).toContain('hi');
+    expect(briefing?.content).toContain('合同盖章');
     expect(fake.sessions.size).toBe(1);
     expect(fake.messages.some((msg) => msg.session_id === imSession.id && msg.content.includes('晨间简报'))).toBe(true);
     expect(await service.tickUser('u1')).toBeNull();
+  });
+
+  it('stays quiet when the morning has nothing the user needs to act on', async () => {
+    const fake = createFakeDb();
+    const currentTime = new Date(2026, 10, 10, 9, 15, 0).getTime();
+    const service = new PersonalAgentService({
+      db: fake.db,
+      now: () => currentTime,
+      channelSenders: { broadcast: vi.fn() },
+    });
+
+    expect(await service.tickUser('u1')).toBeNull();
+    expect(fake.messages).toHaveLength(0);
+    expect((await service.getState('u1')).lastMorningBriefingDate).toBe('2026-11-10');
+    expect(await service.tickUser('u1')).toBeNull();
+  });
+
+  it('records a watch baseline quietly and only speaks when the result changes', async () => {
+    const fake = createFakeDb();
+    let currentTime = new Date(2026, 10, 10, 11, 0, 0).getTime();
+    const searchWeb = vi.fn()
+      .mockResolvedValueOnce({ notes: '- 旧结果\n  https://example.com/old' })
+      .mockResolvedValueOnce({ notes: '- 新结果\n  https://example.com/new' })
+      .mockResolvedValueOnce({ notes: '- 新结果\n  https://example.com/new' });
+    const service = new PersonalAgentService({
+      db: fake.db,
+      now: () => currentTime,
+      searchWeb,
+      channelSenders: { broadcast: vi.fn() },
+    });
+    await service.updateConfig('u1', {
+      watchTopics: ['模型发布'],
+      scenarios: { morningBriefing: false, eveningReview: false, followUps: false, idleCare: false, initiative: false },
+    });
+
+    expect(await service.tickUser('u1')).toBeNull();
+    expect(searchWeb).toHaveBeenCalledTimes(1);
+    expect(fake.messages).toHaveLength(0);
+
+    currentTime += 8 * 3600_000;
+    const update = await service.tickUser('u1');
+    expect(update?.kind).toBe('event_report');
+    expect(update?.content).toContain('新结果');
+
+    currentTime += 8 * 3600_000;
+    expect(await service.tickUser('u1')).toBeNull();
+    expect(searchWeb).toHaveBeenCalledTimes(3);
   });
 
   it('registers a user on overview so the inspector can find them before the first chat', async () => {

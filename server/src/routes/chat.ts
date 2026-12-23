@@ -36,6 +36,8 @@ import {
   resolveRequestedTextArtifactPath,
 } from '../chat/xDirectToolPolicy.js';
 import { classifyAssistantIntentFast } from '../chat/assistantIntent.js';
+import { fillChatMemory } from '../chat/chatMemory.js';
+import { DEFAULT_MEMORY_RECALL_DAYS } from '../memory/MemoryService.js';
 import { ChatRunService, ChatRunBlockedError } from '../chat/ChatRunService.js';
 import type { TaskLLMConfig } from '../../../shared/src/index.js';
 
@@ -382,6 +384,17 @@ export function createChatRouter(
     return creds;
   }
 
+  async function resolveChatMemory(
+    userId: string | undefined,
+    provided: string | undefined,
+    messages: Array<{ role?: string; content?: unknown }>,
+  ): Promise<string | undefined> {
+    return fillChatMemory(provided, messages, async (query) => {
+      const mem = (await getMemoryServiceForUser(userId)) ?? defaultMemoryService;
+      return mem.recall(query, { days: DEFAULT_MEMORY_RECALL_DAYS });
+    });
+  }
+
   /** 按用户取 MemoryService（多用户时用该用户沙箱，否则用默认） */
   async function getMemoryServiceForUser(userId: string | undefined): Promise<MemoryService | null> {
     if (!userId || userId === 'anonymous' || !userSandboxManager) return null;
@@ -451,6 +464,7 @@ export function createChatRouter(
 
       const userId = (req as { userId?: string }).userId ?? '';
       const llmConfig = await getChatLLMConfig(userId, providerId, modelId);
+      const recalledMemory = await resolveChatMemory(userId, memory, messages);
       serverLogger.info('chat', `POST /chat [${providerId}/${modelId}] messages=${messages.length} stream=${!!stream} scene=${scene ?? 'none'}`);
 
       const [learnedPrompt, evolvedCorePrompt, basePrompt, assistantPrompt, timeline, livingContext, memoryIndex] = await Promise.all([
@@ -473,7 +487,7 @@ export function createChatRouter(
       }
 
       const sceneId = scene && ['normal_chat', 'write_to_editor', 'editor_agent', 'edit_current_document', 'intent_classify', 'extract_clean_content', 'x_direct', 'none'].includes(scene) ? scene : undefined;
-      const hasContext = !!(sceneId || capabilities || computerContext || taskSummary || memory || learnedPrompt || evolvedCorePrompt || basePrompt || assistantPrompt);
+      const hasContext = !!(sceneId || capabilities || computerContext || taskSummary || recalledMemory || learnedPrompt || evolvedCorePrompt || basePrompt || assistantPrompt);
       if (hasContext) {
         const tools = listAllCapabilities(orchestrator.getTools());
         const skills = getModelVisibleSkills(userId);
@@ -490,7 +504,7 @@ export function createChatRouter(
           capabilities: caps,
           computerContext,
           taskSummary,
-          memory,
+          memory: recalledMemory,
           learnedPrompt,
           memoryIndex,
           evolvedCorePrompt,
@@ -609,6 +623,7 @@ export function createChatRouter(
       }
 
       const userId = (req as { userId?: string }).userId;
+      const recalledMemory = await resolveChatMemory(userId, memory, messages);
       let resolvedLLMConfig;
       try {
         resolvedLLMConfig = await getChatLLMConfig(userId ?? '', providerId, modelId);
@@ -650,7 +665,7 @@ export function createChatRouter(
         chatMessages = truncateChatMessages(chatMessages) as ChatMessage[];
       }
       const sceneId = scene && ['normal_chat', 'write_to_editor', 'editor_agent', 'edit_current_document', 'intent_classify', 'extract_clean_content', 'x_direct', 'none'].includes(scene) ? scene : undefined;
-      const hasContext = !!(sceneId || capabilities || computerContext || taskSummary || memory || learnedPrompt || evolvedCorePrompt || basePrompt || assistantPrompt);
+      const hasContext = !!(sceneId || capabilities || computerContext || taskSummary || recalledMemory || learnedPrompt || evolvedCorePrompt || basePrompt || assistantPrompt);
       if (hasContext) {
         const tools = listAllCapabilities(orchestrator.getTools());
         const skills = getModelVisibleSkills(userId);
@@ -667,7 +682,7 @@ export function createChatRouter(
           capabilities: caps,
           computerContext,
           taskSummary,
-          memory,
+          memory: recalledMemory,
           learnedPrompt,
           memoryIndex,
           evolvedCorePrompt,
@@ -802,6 +817,7 @@ export function createChatRouter(
         return;
       }
       const userId = (req as { userId?: string }).userId;
+      const recalledMemory = await resolveChatMemory(userId, memory, messages);
       // 确保用户记录存在
       if (db && userId) {
         await db.ensureUser(userId);
@@ -859,7 +875,7 @@ export function createChatRouter(
           capabilities: caps,
           computerContext,
           taskSummary,
-          memory,
+          memory: recalledMemory,
           learnedPrompt,
           memoryIndex,
           evolvedCorePrompt,
@@ -992,6 +1008,7 @@ export function createChatRouter(
         return;
       }
       const userId = (req as { userId?: string }).userId;
+      const recalledMemory = await resolveChatMemory(userId, memory, messages);
       // 确保用户记录存在
       if (db && userId) {
         await db.ensureUser(userId);
@@ -1089,7 +1106,7 @@ export function createChatRouter(
           capabilities: caps,
           computerContext,
           taskSummary,
-          memory,
+          memory: recalledMemory,
           learnedPrompt,
           memoryIndex,
           evolvedCorePrompt,

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { MemoryService } from '../memory/MemoryService.js';
+import { MemoryService, clampMemoryRecallDays } from '../memory/MemoryService.js';
 import type { VectorStore } from '../memory/vectorStore.js';
 import { callEmbedding, callEmbeddingBatch } from '../memory/embeddingService.js';
 import type { UserSandboxManager } from '../tooling/UserSandboxManager.js';
@@ -268,7 +268,7 @@ export function createMemoryRouter(
   router.get('/memory/recall', async (req, res) => {
     try {
       const q = String(req.query?.q ?? '').trim();
-      const days = Math.min(5, Math.max(1, parseInt(String(req.query?.days), 10) || 2));
+      const days = clampMemoryRecallDays(req.query?.days);
       const content = await memoryService.recall(q, { days });
       res.json({ content });
     } catch (err: any) {
@@ -302,7 +302,7 @@ export function createMemoryRouter(
         modelId?: string;
       };
       const q = (query ?? '').trim();
-      const daysVal = Math.min(5, Math.max(1, parseInt(String(days), 10) || 2));
+      const daysVal = clampMemoryRecallDays(days);
       const topKVal = Math.min(10, Math.max(1, parseInt(String(topK), 10) || 5));
       const workspaceId = typeof bodyWorkspaceId === 'string' ? bodyWorkspaceId.trim() || undefined : undefined;
       const userId = (req as { userId?: string }).userId ?? '';

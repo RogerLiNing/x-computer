@@ -1315,7 +1315,7 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({
           query: params.query,
-          days: params.days ?? 2,
+          days: params.days ?? 30,
           topK: params.topK ?? 5,
           providerId: vec.providerId,
           modelId: vec.modelId,

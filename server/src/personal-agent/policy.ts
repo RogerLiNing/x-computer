@@ -13,6 +13,28 @@ import type {
 } from './types.js';
 import { createDefaultPersonalAgentConfig } from './types.js';
 
+export const WATCH_CHECK_INTERVAL_MS = 8 * 3600_000;
+
+export function watchFingerprint(notes: string): string {
+  return notes
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 12)
+    .join('\n')
+    .slice(0, 800);
+}
+
+export function briefingHasSubstance(input: {
+  eventCount: number;
+  openFollowUpCount: number;
+  watchTopicCount: number;
+  lastUserMessage?: string | null;
+}): boolean {
+  if (input.eventCount > 0 || input.openFollowUpCount > 0 || input.watchTopicCount > 0) return true;
+  return (input.lastUserMessage ?? '').trim().length >= 8;
+}
+
 export function localDateKey(ts: number): string {
   const d = new Date(ts);
   const y = d.getFullYear();
