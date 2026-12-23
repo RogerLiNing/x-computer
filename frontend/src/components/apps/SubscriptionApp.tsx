@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { Check, Loader2, CreditCard, Calendar, TrendingUp, FileText } from 'lucide-react';
 import { getUserId } from '@/utils/userId';
 import { api } from '@/utils/api';
+import { isUnlimitedLimit } from '@/utils/quotaLimits';
 import { ModelUsagePanel } from './ModelUsagePanel';
 
 interface Plan {
@@ -177,18 +178,19 @@ export function SubscriptionApp() {
     }
   };
 
-  const formatBytes = (bytes: number): string => {
-    if (bytes === Infinity || bytes === -1) return t('subscription.unlimited');
-    if (bytes === 0) return '0 B';
+  const formatBytes = (bytes: number | null): string => {
+    if (isUnlimitedLimit(bytes)) return t('subscription.unlimited');
+    const value = Number(bytes) || 0;
+    if (value === 0) return '0 B';
     const k = 1024;
     const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+    const i = Math.floor(Math.log(value) / Math.log(k));
+    return Math.round(value / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
   };
 
-  const formatNumber = (num: number): string => {
-    if (num === Infinity || num === -1) return t('subscription.unlimited');
-    return num.toLocaleString();
+  const formatNumber = (num: number | null): string => {
+    if (isUnlimitedLimit(num)) return t('subscription.unlimited');
+    return (Number(num) || 0).toLocaleString();
   };
 
   const formatDate = (timestamp: number): string => {
@@ -493,10 +495,10 @@ function UsageBar({
 }: {
   label: string;
   current: number;
-  limit: number;
-  formatter: (n: number) => string;
+  limit: number | null;
+  formatter: (n: number | null) => string;
 }) {
-  const percentage = limit === Infinity || limit === -1 ? 0 : Math.min((current / limit) * 100, 100);
+  const percentage = isUnlimitedLimit(limit) || !Number(limit) ? 0 : Math.min((Number(current) / Number(limit)) * 100, 100);
   const isNearLimit = percentage > 80;
 
   return (

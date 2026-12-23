@@ -3,7 +3,7 @@
  */
 
 import { Router } from 'express';
-import type { SubscriptionService } from '../subscription/SubscriptionService.js';
+import { quotaLimitsForResponse, type SubscriptionService } from '../subscription/SubscriptionService.js';
 import type { StripePaymentService } from '../subscription/stripeService.js';
 import { serverLogger } from '../observability/ServerLogger.js';
 import type { AppDatabase } from '../db/database.js';
@@ -48,13 +48,12 @@ export function createSubscriptionRoutes(
         subscriptionService.getCurrentUsage(userId),
       ]);
       const actualStorage = await subscriptionService.getActualStorageUsage(userId);
-      if (usage) usage.storage = actualStorage;
 
       const canConfigureLLM = await canConfigureUserLLM(userId, db, subscriptionService);
       res.json({
         subscription,
-        limits,
-        usage,
+        limits: quotaLimitsForResponse(limits),
+        usage: { aiCalls: Number(usage.aiCalls) || 0, storage: actualStorage, tasks: Number(usage.tasks) || 0 },
         canConfigureLLM,
       });
     } catch (err) {

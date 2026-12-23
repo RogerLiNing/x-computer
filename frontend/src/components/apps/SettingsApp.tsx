@@ -25,6 +25,7 @@ import { clearAllLocalData } from '@/utils/clearOnLogout';
 import { fetchAndApplyUserConfig, getCloudConfigSnapshot } from '@/utils/applyUserConfig';
 import { DISPLAY_TIMEZONE } from '@/constants/datetime';
 import { WALLPAPERS } from '@/brand/wallpapers';
+import { isUnlimitedLimit } from '@/utils/quotaLimits';
 
 interface Props {
   windowId: string;
@@ -59,17 +60,18 @@ function SubscriptionSummarySection(props: { onOpenSubscription: () => void }) {
     return () => { cancelled = true; };
   }, []);
 
-  const formatBytes = (bytes: number): string => {
-    if (bytes === Infinity || bytes === -1) return t('subscription.unlimited');
-    if (bytes === 0) return '0 B';
+  const formatBytes = (bytes: number | null): string => {
+    if (isUnlimitedLimit(bytes)) return t('subscription.unlimited');
+    const value = Number(bytes) || 0;
+    if (value === 0) return '0 B';
     const k = 1024;
     const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+    const i = Math.floor(Math.log(value) / Math.log(k));
+    return Math.round(value / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
   };
 
-  const formatNum = (n: number): string =>
-    n === Infinity || n === -1 ? t('subscription.unlimited') : n.toLocaleString();
+  const formatNum = (n: number | null): string =>
+    isUnlimitedLimit(n) ? t('subscription.unlimited') : (Number(n) || 0).toLocaleString();
 
   if (loading) {
     return (
@@ -96,8 +98,8 @@ function SubscriptionSummarySection(props: { onOpenSubscription: () => void }) {
   const planLabel = data.subscription
     ? (data.subscription.planId === 'trial' ? t('subscription.freeTrial') : t(`subscription.${data.subscription.planId}`))
     : t('subscription.freePlan');
-  const pct = (cur: number, lim: number) =>
-    lim === Infinity || lim === -1 ? 0 : Math.min((cur / lim) * 100, 100);
+  const pct = (cur: number, lim: number | null) =>
+    isUnlimitedLimit(lim) || !Number(lim) ? 0 : Math.min((Number(cur) / Number(lim)) * 100, 100);
 
   return (
     <div className="rounded-lg border border-white/10 bg-white/5 p-4 space-y-3">
@@ -147,7 +149,7 @@ function SubscriptionSummarySection(props: { onOpenSubscription: () => void }) {
         <div>
           <div className="flex justify-between text-[11px] text-desktop-muted mb-0.5">
             <span>{t('subscription.concurrentTasks')}</span>
-            <span>{data.usage.tasks} / {formatNum(data.limits.concurrentTasksLimit)}</span>
+            <span>{formatNum(data.usage.tasks)} / {formatNum(data.limits.concurrentTasksLimit)}</span>
           </div>
           <div className="h-1.5 bg-white/5 rounded-full overflow-hidden">
             <div

@@ -253,6 +253,8 @@ x-computer/
 
 **Base URL**: `http://localhost:4000`（前端通过 Vite 代理 `/api` → `localhost:4000/api`）
 
+> 订阅与管理接口（`GET /api/subscriptions/me`、`/api/admin/users*`）返回的配额 `limits` 中，**-1 表示不限额**（JSON 无法表示 Infinity）。
+
 ### 8.1 任务与编排 (/api)
 
 | 方法 | 路径 | 说明 |

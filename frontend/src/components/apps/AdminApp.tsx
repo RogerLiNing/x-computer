@@ -6,6 +6,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Users, Loader2, Search, Ban, CircleCheck, BarChart3, RefreshCw, ChevronDown } from 'lucide-react';
 import { api } from '@/utils/api';
+import { isUnlimitedLimit } from '@/utils/quotaLimits';
 
 interface AdminUser {
   id: string;
@@ -28,8 +29,8 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
-function formatLimit(val: number): string {
-  return val === -1 || val === Infinity ? '∞' : val.toLocaleString();
+function formatLimit(val: number | null): string {
+  return isUnlimitedLimit(val) ? '∞' : (Number(val) || 0).toLocaleString();
 }
 
 export function AdminApp() {

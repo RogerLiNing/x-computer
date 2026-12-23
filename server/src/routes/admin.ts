@@ -5,7 +5,7 @@
 
 import { Router } from 'express';
 import type { AsyncDatabase } from '../db/database.js';
-import type { SubscriptionService } from '../subscription/SubscriptionService.js';
+import { quotaLimitsForResponse, type SubscriptionService } from '../subscription/SubscriptionService.js';
 import { createRequireAdmin } from '../middleware/requireAdmin.js';
 import { loadDefaultConfig } from '../config/defaultConfig.js';
 
@@ -45,13 +45,7 @@ export function createAdminRouter(db: AsyncDatabase, subscriptionService?: Subsc
                 ...u,
                 planId: sub?.planId ?? 'free',
                 planStatus: sub?.status ?? null,
-                limits: limits
-                  ? {
-                      aiCallsLimit: limits.aiCallsLimit === Infinity ? -1 : limits.aiCallsLimit,
-                      storageLimit: limits.storageLimit === Infinity ? -1 : limits.storageLimit,
-                      concurrentTasksLimit: limits.concurrentTasksLimit === Infinity ? -1 : limits.concurrentTasksLimit,
-                    }
-                  : null,
+                limits: limits ? quotaLimitsForResponse(limits) : null,
                 usage: usage ? { aiCalls: Number(usage.aiCalls) || 0, storage, tasks: usage.tasks } : null,
               };
             } catch {
@@ -100,13 +94,7 @@ export function createAdminRouter(db: AsyncDatabase, subscriptionService?: Subsc
           ]);
           planId = sub?.planId ?? 'free';
           planStatus = sub?.status ?? null;
-          limits = l
-            ? {
-                aiCallsLimit: l.aiCallsLimit === Infinity ? -1 : l.aiCallsLimit,
-                storageLimit: l.storageLimit === Infinity ? -1 : l.storageLimit,
-                concurrentTasksLimit: l.concurrentTasksLimit === Infinity ? -1 : l.concurrentTasksLimit,
-              }
-            : null;
+          limits = l ? quotaLimitsForResponse(l) : null;
           const storage = await subscriptionService.getActualStorageUsage(userId);
           usage = u ? { aiCalls: u.aiCalls, storage, tasks: u.tasks } : null;
         } catch {

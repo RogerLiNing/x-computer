@@ -63,6 +63,16 @@ export interface QuotaLimits {
   concurrentTasksLimit: number;
 }
 
+/** JSON has no Infinity (it serializes as null), so API responses use -1 for unlimited. */
+export function quotaLimitsForResponse(limits: QuotaLimits): QuotaLimits {
+  const wire = (value: number) => (value === Infinity ? -1 : value);
+  return {
+    aiCallsLimit: wire(limits.aiCallsLimit),
+    storageLimit: wire(limits.storageLimit),
+    concurrentTasksLimit: wire(limits.concurrentTasksLimit),
+  };
+}
+
 export interface CurrentUsage {
   aiCalls: number;
   storage: number;
