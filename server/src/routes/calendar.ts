@@ -51,8 +51,9 @@ export function createCalendarRouter(db: AppDatabase): Router {
 
   const readEvent = async (req: Request, res: Response) => {
     const userId = req.userId;
+    const eventId = String(req.params.id ?? '');
     try {
-      const event = await db.getCalendarEvent(req.params.id, userId);
+      const event = await db.getCalendarEvent(eventId, userId);
       if (!event) {
         res.status(404).json({ error: 'Event not found' });
         return;
@@ -65,14 +66,15 @@ export function createCalendarRouter(db: AppDatabase): Router {
 
   const updateEvent = async (req: Request, res: Response) => {
     const userId = req.userId;
+    const eventId = String(req.params.id ?? '');
     const { title, description, startTime, endTime, allDay, color } = req.body;
     try {
-      const existing = await db.getCalendarEvent(req.params.id, userId);
+      const existing = await db.getCalendarEvent(eventId, userId);
       if (!existing) {
         res.status(404).json({ error: 'Event not found' });
         return;
       }
-      const updated = await db.updateCalendarEvent(req.params.id, userId, {
+      const updated = await db.updateCalendarEvent(eventId, userId, {
         title: title?.trim(),
         description: description === undefined ? undefined : (description?.trim() ?? null),
         startTime,
@@ -88,13 +90,14 @@ export function createCalendarRouter(db: AppDatabase): Router {
 
   const deleteEvent = async (req: Request, res: Response) => {
     const userId = req.userId;
+    const eventId = String(req.params.id ?? '');
     try {
-      const existing = await db.getCalendarEvent(req.params.id, userId);
+      const existing = await db.getCalendarEvent(eventId, userId);
       if (!existing) {
         res.status(404).json({ error: 'Event not found' });
         return;
       }
-      await db.deleteCalendarEvent(req.params.id, userId);
+      await db.deleteCalendarEvent(eventId, userId);
       res.status(204).send();
     } catch (err: any) {
       res.status(500).json({ error: err.message });

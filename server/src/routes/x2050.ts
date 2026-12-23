@@ -27,6 +27,7 @@ import type {
   AutonomyTier,
   CausalNodeType,
   CausalRelationType,
+  EvolutionAutonomyMode,
   EvolutionCategory,
 } from '../x-2050/types.js';
 
@@ -39,6 +40,7 @@ function getUserId(req: Request): string | null {
 const VALID_NODE_TYPES = new Set<CausalNodeType>(['goal', 'decision', 'constraint', 'preference', 'event', 'lesson']);
 const VALID_RELATIONS = new Set<CausalRelationType>(['caused_by', 'leads_to', 'constrains', 'supports', 'supersedes', 'conflicts_with']);
 const VALID_EVO_CATS = new Set<EvolutionCategory>(['cognitive_rule', 'workflow_playbook', 'foresight_heuristic', 'guardrail']);
+const VALID_EVO_MODES = new Set<EvolutionAutonomyMode>(['manual', 'guarded_auto', 'full_auto']);
 const VALID_TIERS = new Set<AutonomyTier>(['L1_ADVISORY', 'L2_SIMULATE_APPROVE', 'L3_BOUNDED_AUTONOMY', 'L4_DELEGATED']);
 const VALID_RISKS = new Set<ActionRiskLevel>(['low', 'medium', 'high']);
 
@@ -228,6 +230,68 @@ export function createX2050Router(service: X2050Service): Router {
       return res.json({ state });
     } catch (err) {
       return res.status(400).json({ error: err instanceof Error ? err.message : '回滚失败' });
+    }
+  });
+
+  router.patch('/evolution/policy', async (req: Request, res: Response) => {
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    const body = req.body ?? {};
+    const patch: Record<string, unknown> = {};
+    if (VALID_EVO_MODES.has(body.mode)) patch.mode = body.mode;
+    if (typeof body.minAutoPromoteScore === 'number' && Number.isFinite(body.minAutoPromoteScore)) {
+      patch.minAutoPromoteScore = body.minAutoPromoteScore;
+    }
+    if (typeof body.maxAutoPromotionsPerDay === 'number' && Number.isFinite(body.maxAutoPromotionsPerDay)) {
+      patch.maxAutoPromotionsPerDay = body.maxAutoPromotionsPerDay;
+    }
+    if (typeof body.cooldownMinutes === 'number' && Number.isFinite(body.cooldownMinutes)) {
+      patch.cooldownMinutes = body.cooldownMinutes;
+    }
+    if (typeof body.autoRollbackEnabled === 'boolean') patch.autoRollbackEnabled = body.autoRollbackEnabled;
+    if (typeof body.autoSkillSynthesis === 'boolean') patch.autoSkillSynthesis = body.autoSkillSynthesis;
+    const state = await service.updateEvolutionPolicy(userId, patch);
+    return res.json({ state });
+  });
+
+  router.post('/evolution/cycle', async (req: Request, res: Response) => {
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    try {
+      const record = await service.runAutonomousEvolutionCycle(userId, 'manual');
+      const state = await service.getEvolutionState(userId);
+      return res.json({ record, state });
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : '自主进化周期失败' });
+    }
+  });
+
+  router.post('/evolution/synthesize-skill', async (req: Request, res: Response) => {
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    try {
+      const skill = await service.synthesizeSkillFromExperience(userId, {
+        slug: typeof req.body?.slug === 'string' ? req.body.slug : undefined,
+        name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+        description: typeof req.body?.description === 'string' ? req.body.description : undefined,
+        focusHint: typeof req.body?.focusHint === 'string' ? req.body.focusHint : undefined,
+        markdown: typeof req.body?.markdown === 'string' ? req.body.markdown : undefined,
+      });
+      const state = await service.getEvolutionState(userId);
+      return res.status(201).json({ skill, state });
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : '沉淀技能失败' });
+    }
+  });
+
+  router.post('/evolution/skills/:id/rollback', async (req: Request, res: Response) => {
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    try {
+      const state = await service.rollbackSynthesizedSkill(userId, String(req.params.id ?? ''));
+      return res.json({ state });
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : '下线技能失败' });
     }
   });
 

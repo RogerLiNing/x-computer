@@ -26,11 +26,14 @@ import type {
   CausalTraceResult,
   EvaluateContractDecision,
   EvolutionCategory,
+  EvolutionCycleRecord,
+  EvolutionPolicy,
   EvolutionProposal,
   EvolutionState,
   ForesightSimulation,
   IntentContract,
   IntentContractsState,
+  SynthesizedSkillRecord,
   X2050Overview,
 } from '@/types/x2050';
 
@@ -3149,6 +3152,30 @@ export const api = {
 
   x2050RollbackEvolution: (generation: number) =>
     request<{ state: EvolutionState }>(`/x2050/evolution/rollback/${encodeURIComponent(String(generation))}`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  x2050UpdateEvolutionPolicy: (patch: Partial<EvolutionPolicy>) =>
+    request<{ state: EvolutionState }>('/x2050/evolution/policy', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  x2050RunEvolutionCycle: () =>
+    request<{ record: EvolutionCycleRecord; state: EvolutionState }>('/x2050/evolution/cycle', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  x2050SynthesizeSkill: (body?: { slug?: string; name?: string; description?: string; focusHint?: string }) =>
+    request<{ skill: SynthesizedSkillRecord; state: EvolutionState }>('/x2050/evolution/synthesize-skill', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+
+  x2050RollbackSynthesizedSkill: (id: string) =>
+    request<{ state: EvolutionState }>(`/x2050/evolution/skills/${encodeURIComponent(id)}/rollback`, {
       method: 'POST',
       body: JSON.stringify({}),
     }),

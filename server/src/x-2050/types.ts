@@ -80,6 +80,76 @@ export type EvolutionCategory =
 
 export type EvolutionStatus = 'proposed' | 'promoted' | 'rejected' | 'rolled_back';
 
+export type EvolutionAutonomyMode = 'manual' | 'guarded_auto' | 'full_auto';
+
+export interface EvolutionPolicy {
+  mode: EvolutionAutonomyMode;
+  /** 自动晋升所需的最低综合分（0.72 - 0.98，安全分始终要求 1.0） */
+  minAutoPromoteScore: number;
+  /** 24 小时内最多自动晋升代数，防止失控漂移 */
+  maxAutoPromotionsPerDay: number;
+  /** 两次自动进化周期的最小间隔（分钟） */
+  cooldownMinutes: number;
+  /** 检测到当前代际适应度明显退化时自动回滚 */
+  autoRollbackEnabled: boolean;
+  /** 检测到高频多步流程时自动沉淀并验证新 Skill */
+  autoSkillSynthesis: boolean;
+}
+
+export type EvolutionSignalKind =
+  | 'user_correction'
+  | 'tool_failure'
+  | 'task_success'
+  | 'contract_denial'
+  | 'living_reflection'
+  | 'repeated_workflow';
+
+export interface EvolutionSignal {
+  id: string;
+  kind: EvolutionSignalKind;
+  summary: string;
+  detail?: string;
+  generation: number;
+  consumed: boolean;
+  createdAt: number;
+}
+
+export interface GenerationFitness {
+  generation: number;
+  totalRounds: number;
+  cleanSuccessRounds: number;
+  correctionRounds: number;
+  toolFailureRounds: number;
+  contractDenials: number;
+  /** 0 - 100 综合适应度分 */
+  fitnessScore: number;
+  updatedAt: number;
+}
+
+export interface SynthesizedSkillRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  triggerPattern: string;
+  markdown: string;
+  filePath?: string;
+  status: 'active' | 'draft' | 'rolled_back';
+  safetyPassed: boolean;
+  validationReasons: string[];
+  generation: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EvolutionCycleRecord {
+  at: number;
+  trigger: 'heartbeat' | 'signal_threshold' | 'living_ai' | 'manual';
+  outcome: 'promoted' | 'proposed' | 'rolled_back' | 'skill_synthesized' | 'noop';
+  summary: string;
+  generationAfter: number;
+}
+
 export interface EvolutionEvaluation {
   passed: boolean;
   overallScore: number; // 0.0 - 1.0
@@ -100,6 +170,7 @@ export interface EvolutionProposal {
   status: EvolutionStatus;
   evaluation: EvolutionEvaluation;
   promotedGeneration?: number;
+  autoPromoted?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -111,6 +182,7 @@ export interface EvolutionGenerationSnapshot {
   activeRuleIds: string[];
   timestamp: number;
   note: string;
+  autoPromoted?: boolean;
 }
 
 export interface EvolutionState {
@@ -118,6 +190,12 @@ export interface EvolutionState {
   currentGeneration: number;
   proposals: EvolutionProposal[];
   generations: EvolutionGenerationSnapshot[];
+  policy: EvolutionPolicy;
+  signals: EvolutionSignal[];
+  fitnessByGen: Record<number, GenerationFitness>;
+  synthesizedSkills: SynthesizedSkillRecord[];
+  cycleLog: EvolutionCycleRecord[];
+  lastAutoCycleAt?: number;
   updatedAt: number;
 }
 

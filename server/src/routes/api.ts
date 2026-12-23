@@ -69,7 +69,7 @@ import {
   loadMcpAndRegisterForUser,
   ensureUserMcpLoaded,
 } from '../mcp/loadAndRegister.js';
-import { getDiscoveredSkills, getModelVisibleSkills } from '../skills/discovery.js';
+import { getDiscoveredSkills, getModelVisibleSkills, getSkillsRoot } from '../skills/discovery.js';
 import { fire as fireHook, registerHook } from '../hooks/HookRegistry.js';
 import { fireSignal } from '../signals/signalService.js';
 import { workflowFireEvent } from '../workflow/workflowClient.js';
@@ -619,10 +619,34 @@ export function createApiRouter(
         personalAgentService,
         workGroupService,
         livingAIKernel,
+        getSkillsRoot: (userId) => getSkillsRoot(userId),
+        notifyUser: (userId, content, type) => {
+          addXProactiveMessage(userId, content, type ?? 'info');
+        },
       })
     : null;
   if (x2050Service) {
     router.use('/x2050', createX2050Router(x2050Service));
+
+    livingAIKernel?.setOnCycleComplete((userId, episode) => x2050Service.observeLivingCycle(userId, episode));
+
+    registerHook('chat_round_complete', async (payload) => {
+      await x2050Service.observeChatRound(payload.userId, {
+        lastUserMessage: payload.lastUserMessage,
+        assistantReply: payload.lastAssistantContent,
+      });
+    });
+
+    registerHook('x_chat_round_complete', async (payload) => {
+      await x2050Service.observeChatRound(payload.userId, {
+        lastUserMessage: payload.lastUserMessage,
+        assistantReply: payload.lastAssistantContent,
+      });
+    });
+
+    if (process.env.NODE_ENV !== 'test' && backgroundAutostart) {
+      x2050Service.start();
+    }
 
     orchestrator.registerDynamicTool(
       {
@@ -778,6 +802,52 @@ export function createApiRouter(
           estimatedCostCny: typeof input.estimated_cost_cny === 'number' ? input.estimated_cost_cny : 0,
         });
         return { ok: true, verdict: decision.verdict, reason: decision.reason, matchedContract: decision.matchedContract?.title };
+      },
+    );
+
+    orchestrator.registerDynamicTool(
+      {
+        name: 'x2050.run_evolution_cycle',
+        displayName: '运行自主进化闭环',
+        domain: ['agent', 'chat'],
+        riskLevel: 'low',
+        requiredPermissions: [],
+        description:
+          '主动触发一次 X-2050 自主进化周期：检查当前代际适应度（退化自动回滚）、基于近期信号诊断新认知准则，并在满足受控自动晋升门禁时升级至 Gen N+1。',
+        parameters: [],
+      },
+      async (_input, context) => {
+        const uid = (context as { userId?: string } | undefined)?.userId;
+        if (!uid || uid === 'anonymous') throw new Error('需要已登录用户');
+        const record = await x2050Service.runAutonomousEvolutionCycle(uid, 'manual');
+        return { ok: true, record };
+      },
+    );
+
+    orchestrator.registerDynamicTool(
+      {
+        name: 'x2050.synthesize_skill',
+        displayName: '自主沉淀可复用技能',
+        domain: ['agent', 'chat'],
+        riskLevel: 'low',
+        requiredPermissions: [],
+        description:
+          '将高频多步工作流或实战经验提炼为标准 SKILL.md，经安全沙盒门禁验证后直接装载到用户工作区 skills 目录中立即生效。',
+        parameters: [
+          { name: 'focus_hint', type: 'string', description: '要沉淀为技能的流程或经验主题', required: true },
+          { name: 'slug', type: 'string', description: '可选：英文 kebab-case 技能标识', required: false },
+          { name: 'name', type: 'string', description: '可选：中文技能名称', required: false },
+        ],
+      },
+      async (input, context) => {
+        const uid = (context as { userId?: string } | undefined)?.userId;
+        if (!uid || uid === 'anonymous') throw new Error('需要已登录用户');
+        const skill = await x2050Service.synthesizeSkillFromExperience(uid, {
+          focusHint: typeof input.focus_hint === 'string' ? input.focus_hint : undefined,
+          slug: typeof input.slug === 'string' ? input.slug : undefined,
+          name: typeof input.name === 'string' ? input.name : undefined,
+        });
+        return { ok: skill.safetyPassed, skill };
       },
     );
   }

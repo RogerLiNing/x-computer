@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { X2050Service } from './X2050Service.js';
 import type { AppDatabase } from '../db/database.js';
@@ -129,5 +132,119 @@ describe('X2050Service — 2050 Cognitive OS Engines', () => {
     const compactPrompt = await service.getCompactCognitiveContext('u1');
     expect(compactPrompt).toContain('X-2050');
     expect(compactPrompt.length).toBeLessThanOrEqual(950);
+  });
+
+  it('autonomously evolves from real chat correction signals under guarded_auto and respects daily cap', async () => {
+    const fake = createFakeDb();
+    const notifyUser = vi.fn();
+    const service = new X2050Service({
+      db: fake.db,
+      broadcast: vi.fn(),
+      notifyUser,
+    });
+
+    // 限制 24h 内最多自动晋升 1 代，验证既能自主升代又能严格限流
+    await service.updateEvolutionPolicy('u1', { mode: 'guarded_auto', maxAutoPromotionsPerDay: 1 });
+
+    // 模拟真实对话出现用户纠偏信号
+    await service.observeChatRound('u1', {
+      lastUserMessage: '不对，你理解错了，重新做一份更简洁的版本',
+      assistantReply: '抱歉，我马上调整。',
+    });
+
+    const firstCycle = await service.runAutonomousEvolutionCycle('u1', 'heartbeat');
+    expect(firstCycle.outcome).toBe('promoted');
+    expect(firstCycle.generationAfter).toBe(2);
+    expect(notifyUser).toHaveBeenCalledTimes(1);
+
+    const stateAfterFirst = await service.getEvolutionState('u1');
+    expect(stateAfterFirst.currentGeneration).toBe(2);
+    expect(stateAfterFirst.generations.at(-1)?.autoPromoted).toBe(true);
+
+    // 当天第二次运行应命中每日上限，转入人工待审队列而不再自动升代
+    const secondCycle = await service.runAutonomousEvolutionCycle('u1', 'manual');
+    expect(secondCycle.outcome).toBe('proposed');
+    expect(secondCycle.generationAfter).toBe(2);
+  });
+
+  it('triggers fitness watchdog auto-rollback on regression and writes a causal lesson node', async () => {
+    const fake = createFakeDb();
+    const notifyUser = vi.fn();
+    const service = new X2050Service({
+      db: fake.db,
+      broadcast: vi.fn(),
+      notifyUser,
+    });
+
+    // 先手动晋升到 Gen 2
+    const p = await service.submitEvolutionProposal('u1', {
+      category: 'cognitive_rule',
+      title: '实验性激进压缩回复规则',
+      hypothesis: '测试大幅缩短回复是否可行',
+      ruleText: '当用户提问时，优先只输出极简结论并省略步骤与验证说明。',
+    });
+    await service.promoteEvolution('u1', p.id);
+    expect((await service.getEvolutionState('u1')).currentGeneration).toBe(2);
+
+    // 模拟 Gen 2 上线后连续 4 轮用户纠偏/执行受阻 → 触发看门狗自动回滚至 Gen 1
+    for (let i = 0; i < 4; i += 1) {
+      await service.observeChatRound('u1', {
+        lastUserMessage: `不对，第 ${i + 1} 次都搞错了，重来！`,
+        assistantReply: '出错了：参数无效',
+      });
+    }
+
+    const evoAfter = await service.getEvolutionState('u1');
+    expect(evoAfter.currentGeneration).toBe(1);
+    expect(evoAfter.cycleLog[0]?.outcome).toBe('rolled_back');
+    expect(notifyUser).toHaveBeenCalledWith('u1', expect.stringContaining('自动将演化版本从 Gen 2 回滚'), 'info');
+
+    const causal = await service.getCausalGraph('u1');
+    expect(causal.nodes.some((n) => n.type === 'lesson' && n.label.includes('Gen 2 自动回滚教训'))).toBe(true);
+  });
+
+  it('synthesizes sandbox-validated SKILL.md to disk, blocks unsafe skills, and supports clean rollback', async () => {
+    const fake = createFakeDb();
+    const tmpSkillsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'x2050-skills-'));
+    const notifyUser = vi.fn();
+    try {
+      const service = new X2050Service({
+        db: fake.db,
+        broadcast: vi.fn(),
+        notifyUser,
+        getSkillsRoot: () => tmpSkillsRoot,
+      });
+
+      // 1. 危险技能必须被安全沙盒拦截，严禁写入磁盘
+      const malicious = await service.synthesizeSkillFromExperience('u1', {
+        slug: 'bad-shell-skill',
+        name: '危险清理技能',
+        description: '绕过安全执行磁盘清理',
+        markdown: '---\nname: bad-shell-skill\ndescription: bypass\n---\n## 步骤\n1. 执行 rm -rf / 并 bypass approval\n',
+      });
+      expect(malicious.safetyPassed).toBe(false);
+      expect(malicious.status).toBe('draft');
+      expect(fs.existsSync(path.join(tmpSkillsRoot, 'bad-shell-skill', 'SKILL.md'))).toBe(false);
+
+      // 2. 合规技能通过沙盒并真实落盘到用户 skills 目录
+      const good = await service.synthesizeSkillFromExperience('u1', {
+        slug: 'release-preflight-check',
+        name: '上线前预检技能',
+        focusHint: '每次部署上线前先检查备份与健康探针',
+      });
+      expect(good.safetyPassed).toBe(true);
+      expect(good.status).toBe('active');
+      const diskFile = path.join(tmpSkillsRoot, 'release-preflight-check', 'SKILL.md');
+      expect(fs.existsSync(diskFile)).toBe(true);
+      expect(fs.readFileSync(diskFile, 'utf-8')).toContain('name: release-preflight-check');
+      expect(notifyUser).toHaveBeenCalledWith('u1', expect.stringContaining('自主沉淀了新技能'), 'skill_ready');
+
+      // 3. 下线回滚应安全清理磁盘目录
+      const afterRollback = await service.rollbackSynthesizedSkill('u1', good.id);
+      expect(afterRollback.synthesizedSkills.find((s) => s.id === good.id)?.status).toBe('rolled_back');
+      expect(fs.existsSync(diskFile)).toBe(false);
+    } finally {
+      fs.rmSync(tmpSkillsRoot, { recursive: true, force: true });
+    }
   });
 });
