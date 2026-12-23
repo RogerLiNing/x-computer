@@ -4,6 +4,8 @@ import type { ChannelReplyAddress } from '../scheduler/ScheduledOccurrenceServic
 import type { WorkGroupService } from './WorkGroupService.js';
 import { defaultFetchPage, htmlToText, type PageFetcher } from './workGroupWeb.js';
 
+export type { PageFetcher };
+
 const board = 'https://github.com/trending';
 const key = 'github_daily_delivery_v1';
 type Ask = (system: string, prompt: string) => Promise<string | null>;
@@ -53,8 +55,8 @@ export async function readTrending(fetchPage: PageFetcher = defaultFetchPage) {
   return repos;
 }
 
-export async function makeReport(day: string, ask: Ask, missing?: string[]) {
-  const repos = missing ? await Promise.all(missing.map(async name => ({name,body:await apiReadme(name)}))) : await readTrending();
+export async function makeReport(day: string, ask: Ask, missing?: string[], fetchPage?: PageFetcher) {
+  const repos = missing ? await Promise.all(missing.map(async name => ({name,body:await apiReadme(name)}))) : await readTrending(fetchPage);
   if (!repos.some(r=>r.body)) throw Error('README unavailable');
   const lines: string[] = [];
   for (let i=0; i<repos.length; i+=5) {

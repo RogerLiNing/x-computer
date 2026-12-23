@@ -537,7 +537,32 @@ describe('supervisor public search', () => {
     const {service,search}=await setup();
     await service.answerQQQuestion('u','g','不要联网，复述旧消息',[],'declaude 新闻');
     await service.answerQQQuestion('u','g','查一下最新新闻',[],'unrelated 新闻');
+    expect(search.mock.calls.map(call=>call[0])).toEqual([{query:'查一下最新新闻'}]);
+  });
+
+  it('answers 看热门仓库 by reading trending READMEs instead of asking for keywords',async()=>{
+    const {db}=createFakeDb();
+    await db.setConfig('u','im_work_groups_v1',JSON.stringify([{
+      id:'g',title:'日报',goal:'每天总结热门仓库',status:'completed',plan:[],members:[],messages:[],
+    }]));
+    const search=vi.fn();
+    const llmCall=vi.fn().mockResolvedValue('{"acme/rocket":"这是一个用来启动演示的命令行工具。"}');
+    const service=new WorkGroupService({
+      db,broadcast:vi.fn(),llmCall,search,
+      fetchPage:async url=>({
+        url,
+        text:url.includes('README') ? 'usage '.repeat(40) : 'trending list',
+        html:url.endsWith('/trending')
+          ? '<article><h2><a href="/acme/rocket">rocket</a></h2></article>'
+          : '<article class="markdown-body">'+'usage '.repeat(40)+'</article>',
+      }),
+    });
+    const answer=await service.answerQQQuestion('u','g','看热门仓库',[],'GitHub Trending');
     expect(search).not.toHaveBeenCalled();
+    expect(answer).toContain('acme/rocket');
+    expect(answer).toContain('启动演示');
+    expect(answer).not.toContain('没有提取到安全的公开关键词');
+    expect(answer).not.toContain('可公开检索的主题');
   });
 
   it('also handles an IM follow-up with no plan, without fetching the stale URL',async()=>{

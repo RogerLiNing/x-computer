@@ -254,7 +254,9 @@ export class QQSupervisor {
       accountId: origin.accountId, configDigest: origin.configDigest };
     await this.transport.validate(uid, address);
     const send = async (value: string) => {
-      if (!await this.transport.send(uid, address, value.slice(0, 1600))) throw new Error('QQ 回复未确认');
+      for (let offset = 0; offset < value.length; offset += 1600) {
+        if (!await this.transport.send(uid, address, value.slice(offset, offset + 1600))) throw new Error('QQ 回复未确认');
+      }
     };
     const peer = hash(JSON.stringify([origin.accountId, msg.qqId, msg.fromId, origin.configDigest]));
     const id = hash(msg.messageId);
