@@ -13,6 +13,10 @@ import { createLLMRouter } from './llm.js';
 import { createSkillsRouter } from './skills.js';
 import { createHealthRouter } from './health.js';
 import { createMemoryRouter } from './memory.js';
+import { createPushRouter } from './push.js';
+import { createGoalsRouter } from './goals.js';
+import { WebPushService } from '../push/webPush.js';
+import path from 'node:path';
 import { createPromptRouter } from './prompt.js';
 import { createXProactiveRouter } from './xProactive.js';
 import { createXPendingRouter } from './xPending.js';
@@ -354,6 +358,9 @@ export function createApiRouter(
   const memoryService = new MemoryService(sandboxFS, vectorStore);
 
   router.use(createMemoryRouter(memoryService, sandboxFS, vectorStore, userSandboxManager, db, subscriptionService));
+  const webPush = db ? new WebPushService(db, path.join(sandboxFS.getRoot(), '.web-push-vapid.json')) : null;
+  router.use(createPushRouter(webPush));
+  if (db) router.use(createGoalsRouter(db));
   router.use(createPromptRouter(sandboxFS, vectorStore, userSandboxManager, db));
 
   // 配额中间件（如果提供了 subscriptionService）
@@ -484,15 +491,16 @@ export function createApiRouter(
           const mem = await getMemoryServiceForUser(userId);
           if (!mem) return '';
           const today = new Date();
-          const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-          const yesterday = new Date(today.getTime() - 24 * 3600_000);
-          const yesterdayKey = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
-          const [todayLog, yesterdayLog, longTerm] = await Promise.all([
-            mem.readDaily(todayKey),
-            mem.readDaily(yesterdayKey),
-            mem.readMemory(),
-          ]);
-          return [todayLog, yesterdayLog, longTerm].filter((part) => part.trim()).join('\n\n').slice(0, 4000);
+          const dailyLogs: string[] = [];
+          for (let i = 0; i < 30; i += 1) {
+            const day = new Date(today);
+            day.setDate(day.getDate() - i);
+            const key = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+            const log = await mem.readDaily(key);
+            if (log.trim()) dailyLogs.push(log);
+          }
+          const longTerm = await mem.readMemory();
+          return [...dailyLogs, longTerm].filter((part) => part.trim()).join('\n\n').slice(0, 4000);
         },
         searchWeb: async (userId, query) => {
           const { webSearch } = await import('../orchestrator/tools/webSearch.js');
@@ -520,6 +528,9 @@ export function createApiRouter(
           if (!mem) return;
           await mem.appendDaily(content);
         },
+        channelSenders: webPush
+          ? { sendPush: (userId, payload) => webPush.sendToUser(userId, payload) }
+          : undefined,
       })
     : null;
   if (personalAgentService) {

@@ -37,6 +37,7 @@ import {
 } from '../chat/xDirectToolPolicy.js';
 import { classifyAssistantIntentFast } from '../chat/assistantIntent.js';
 import { fillChatMemory } from '../chat/chatMemory.js';
+import { GoalStore } from '../goals/GoalStore.js';
 import { DEFAULT_MEMORY_RECALL_DAYS } from '../memory/MemoryService.js';
 import { ChatRunService, ChatRunBlockedError } from '../chat/ChatRunService.js';
 import type { TaskLLMConfig } from '../../../shared/src/index.js';
@@ -389,10 +390,17 @@ export function createChatRouter(
     provided: string | undefined,
     messages: Array<{ role?: string; content?: unknown }>,
   ): Promise<string | undefined> {
-    return fillChatMemory(provided, messages, async (query) => {
+    const recalled = await fillChatMemory(provided, messages, async (query) => {
       const mem = (await getMemoryServiceForUser(userId)) ?? defaultMemoryService;
       return mem.recall(query, { days: DEFAULT_MEMORY_RECALL_DAYS });
     });
+    if (!db || !userId || userId === 'anonymous') return recalled;
+    try {
+      const goals = await new GoalStore(db).formatForPrompt(userId);
+      return [recalled, goals].filter((part) => part && part.trim()).join('\n\n') || recalled;
+    } catch {
+      return recalled;
+    }
   }
 
   /** 按用户取 MemoryService（多用户时用该用户沙箱，否则用默认） */

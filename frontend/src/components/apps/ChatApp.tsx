@@ -1291,11 +1291,13 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     }
 
     let memoryStr = '';
-    try {
-      const recallRes = await api.memoryRecall({ query: text, days: 30, vectorConfig });
-      memoryStr = recallRes?.content ?? '';
-    } catch {
-      /* 召回失败则继续无记忆对话 */
+    if (vectorConfig) {
+      try {
+        const recallRes = await api.memoryRecall({ query: text, days: 30, vectorConfig });
+        memoryStr = recallRes?.content ?? '';
+      } catch {
+        /* 召回失败则继续，由服务端补召回 */
+      }
     }
     if(signal.aborted){setIsLoading(false);return;}
 
@@ -1903,11 +1905,13 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
           }
         : undefined;
     let memoryStr = '';
-    try {
-      const recallRes = await api.memoryRecall({ query: prevMsg.content, days: 30, vectorConfig });
-      memoryStr = recallRes?.content ?? '';
-    } catch {
-      /* ignore */
+    if (vectorConfig) {
+      try {
+        const recallRes = await api.memoryRecall({ query: prevMsg.content, days: 30, vectorConfig });
+        memoryStr = recallRes?.content ?? '';
+      } catch {
+        /* 召回失败则继续，由服务端补召回 */
+      }
     }
     const sel = llmConfig?.defaultByModality?.chat;
     const providerId = sel?.providerId ?? llmConfig?.providers?.[0]?.id;

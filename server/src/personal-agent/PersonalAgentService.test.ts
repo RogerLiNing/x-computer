@@ -285,6 +285,28 @@ describe('PersonalAgentService end-to-end', () => {
     expect(await service.tickUser('u1')).toBeNull();
   });
 
+  it('does not send idle care when there is nothing to follow up', async () => {
+    const fake = createFakeDb();
+    let currentTime = new Date(2026, 10, 10, 15, 0, 0).getTime();
+    const service = new PersonalAgentService({
+      db: fake.db,
+      now: () => currentTime,
+      channelSenders: { broadcast: vi.fn() },
+    });
+    await service.updateConfig('u1', {
+      scenarios: { morningBriefing: false, eveningReview: false, followUps: false, idleCare: true, initiative: false, eventReports: false },
+    });
+    await service.observeChatRound({
+      userId: 'u1',
+      sessionId: 'chat-1',
+      lastUserMessage: '今天先这样',
+      assistantReply: '好',
+    });
+    currentTime += 20 * 3600_000;
+    expect(await service.tickUser('u1')).toBeNull();
+    expect(fake.messages).toHaveLength(0);
+  });
+
   it('stays quiet when the morning has nothing the user needs to act on', async () => {
     const fake = createFakeDb();
     const currentTime = new Date(2026, 10, 10, 9, 15, 0).getTime();

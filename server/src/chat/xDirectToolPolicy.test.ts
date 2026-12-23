@@ -16,6 +16,11 @@ describe('resolveInitialLoadedTools', () => {
     expect(resolveIntentPreloadedTools('把这份笔记存到家庭空间')).toEqual(expect.arrayContaining(['file.write', 'file.list']));
     expect(resolveIntentPreloadedTools('写一首诗')).not.toContain('x.space_list');
   });
+  it('preloads goal and local calendar tools when the user talks about them',()=>{
+    expect(resolveIntentPreloadedTools('把搬家记成持续目标')).toEqual(expect.arrayContaining(['goal.list','goal.upsert']));
+    expect(resolveIntentPreloadedTools('看看我明天的日程')).toEqual(expect.arrayContaining(['calendar.list','calendar.create']));
+    expect(resolveIntentPreloadedTools('讲个故事')).not.toContain('goal.list');
+  });
   it('preloads the pure reminder tool for reminder requests',()=>{
     expect(resolveInitialLoadedTools('normal_chat',undefined,'一分钟后提醒我整理书包')).toContain('x.schedule_reminder');expect(resolveIntentPreloadedTools('讲个故事')).not.toContain('x.schedule_reminder');
   });

@@ -1,6 +1,6 @@
 # X-Computer 开发状态文档
 
-本文档描述当前（v0.1.1）开发状态，作为下一步迭代的标准参考。最后更新：2026-12-18。
+本文档描述当前（v0.1.1）开发状态，作为下一步迭代的标准参考。最后更新：2026-12-23。
 
 > **基础设施计划**：多用户支持与云端存储的详细设计见 [INFRASTRUCTURE_MULTIUSER_CLOUD.md](./INFRASTRUCTURE_MULTIUSER_CLOUD.md)。
 > **需求管理**：所有功能需求以表格形式记录在 [REQUIREMENTS.md](./REQUIREMENTS.md)，含状态（待开发/开发中/已完成）与优先级（P0–P3）。提供新需求时会先评估并录入该表，再按优先级开发。
@@ -291,8 +291,17 @@ x-computer/
 | POST | /api/chat/task-completion-reply | 任务完成后 AI 助手回复。Body: `{ sessionId?, taskId, userMessage?, task: { title?, description?, status?, result?, steps? } }`；用系统设置中的 LLM 生成「任务完成了，根据结果xxxx」风格摘要，返回 `{ content }`。供 ChatApp 在任务完成时追加跟帖。 |
 | GET / POST / PUT / DELETE | /api/chat/sessions、/api/chat/sessions/:id、/api/chat/sessions/:id/messages | 聊天会话与消息 CRUD（按用户隔离）；详见 [CHAT_SESSIONS_PLAN.md](./CHAT_SESSIONS_PLAN.md) |
 | GET | /api/chat/sessions/:id/context-stats | 会话上下文用量分解。`modelContextLimit` 取当前用户默认对话模型在模型目录中的窗口，不再固定为 128K |
-
-QQ 私聊里说「看热门仓库」「今日热门」时，主管直接读取 GitHub Trending 和各仓库 README 后回复，不要求用户再补搜索关键词。公开搜索若模型改写了用户没说过的词，改用用户原话检索。
+| GET | /api/memory/review | 用户核对记忆。返回长期记忆、主题、近 30 天每日记录摘要和最近写入 |
+| PUT | /api/memory/main | 保存长期记忆。Body: `{ content }`。写入可撤销 |
+| GET / PUT | /api/memory/daily/:date | 读取或保存某一天的每日记录。日期为 `YYYY-MM-DD` |
+| GET | /api/memory/export | 下载记忆备份 zip，只含该用户的记忆文件 |
+| GET | /api/goals | 列出持续目标。需登录 |
+| POST | /api/goals | 新建持续目标。Body: `{ title, detail?, nextStep? }` |
+| PUT | /api/goals/:id | 更新目标标题、下一步或状态 |
+| GET | /api/push/vapid-public-key | 浏览器推送公钥。未就绪时 `{ enabled: false }` |
+| POST | /api/push/subscribe | 保存当前用户的浏览器推送订阅。需登录 |
+| POST | /api/push/unsubscribe | 取消一条推送订阅。Body: `{ endpoint }` |
+| GET | /api/push/status | 当前用户是否启用推送，以及已保存的订阅数量。需登录 |
 | GET | /api/memory/status | 记忆状态（对齐 OpenClaw status）。Query: `workspaceId?`；返回 `{ vectorEnabled, indexCount, filesInMemory, indexPath, workspaceRoot, lastEmbedError? }` |
 | GET | /api/memory/read | 按路径读记忆文件（对齐 OpenClaw readFile）。Query: `path`（必填，如 memory/2026-02-11.md）、`from?`、`lines?`；返回 `{ text, path }` |
 | GET | /api/memory/recall | 记忆召回（关键词）。Query: `q`, `days`（默认 30，最大 90），按本地日期读取每日记录，返回 `{ content }` |
@@ -388,6 +397,8 @@ QQ 私聊里说「看热门仓库」「今日热门」时，主管直接读取 G
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | /api/shell/exec | Body: `{ command, cwd? }`。返回 `{ stdout, stderr, exitCode, command, duration }` |
+
+QQ 私聊里说「看热门仓库」「今日热门」时，主管直接读取 GitHub Trending 和各仓库 README 后回复，不要求用户再补搜索关键词。公开搜索若模型改写了用户没说过的词，改用用户原话检索。
 
 ---
 

@@ -154,6 +154,33 @@ export class MemoryService {
     }
   }
 
+  async hasMemoryDir(): Promise<boolean> {
+    return this.fs.exists(MEMORY_DIR);
+  }
+
+  async listMemoryDir(): Promise<string[]> {
+    if (!(await this.fs.exists(MEMORY_DIR))) return [];
+    const entries = await this.fs.list(MEMORY_DIR);
+    return entries.filter((entry) => entry.type === 'file').map((entry) => entry.name);
+  }
+
+  /** 读取允许出现在用户备份里的记忆文件；不存在时返回 null。 */
+  async readMemoryPath(relPath: string): Promise<string | null> {
+    const normalized = relPath.replace(/\\/g, '/');
+    const allowed =
+      normalized === MEMORY_FILE ||
+      normalized === LEARNED_PROMPT_FILE ||
+      normalized === BASE_PROMPT_FILE ||
+      normalized === EVOLVED_CORE_PROMPT_FILE ||
+      normalized === ASSISTANT_PROMPT_FILE ||
+      normalized === 'memory/archive.md' ||
+      /^memory\/\d{4}-\d{2}-\d{2}\.md$/.test(normalized) ||
+      /^memory\/topics\/[a-z0-9一-鿿][a-z0-9一-鿿_-]{0,62}\.md$/i.test(normalized);
+    if (!allowed) throw new Error('不能读取这个记忆路径');
+    if (!(await this.fs.exists(normalized))) return null;
+    return this.fs.read(normalized);
+  }
+
   /** 读取长期记忆 MEMORY.md */
   async readMemory(): Promise<string> {
     try {

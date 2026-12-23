@@ -1010,7 +1010,7 @@ export class PersonalAgentService {
     config: PersonalAgentConfig,
     state: PersonalAgentState,
     force: boolean,
-  ): Promise<OutreachRecord> {
+  ): Promise<OutreachRecord | null> {
     const now = this.now();
     const open = state.followUps.filter((f) => f.status === 'open' || f.status === 'reminded');
     const hints: string[] = [];
@@ -1021,6 +1021,8 @@ export class PersonalAgentService {
       hints.length > 0
         ? `有一阵子没聊啦，顺手帮你看了下：${hints.join('；')}。有需要我提前处理或调研的，随时叫我。`
         : '有一阵子没聊啦，最近进展顺利吗？如果有想调研的话题、要整理的文档或待办，直接丢给我就好。';
+
+    if (!force && hints.length === 0) return null;
 
     const content = await this.polishWithLLM(
       userId,

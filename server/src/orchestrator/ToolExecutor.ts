@@ -65,6 +65,8 @@ import { decodeHtmlEntities } from './tools/utils.js';
 import { fileDefinitions, createFileHandlers } from './tools/file/index.js';
 import { officeDefinitions, createOfficeHandlers } from './tools/office.js';
 import { reminderDefinition,createReminderHandler } from './tools/reminder.js';
+import { goalToolDefinitions, createGoalToolHandlers } from './tools/goals.js';
+import { calendarToolDefinitions, createCalendarToolHandlers } from './tools/calendarTools.js';
 import { spaceToolDefinitions, createSpaceHandlers } from './tools/space.js';
 import { withSpaceFolders } from '../spaces/SpaceAwareFS.js';
 import { grepDefinition, createGrepHandler } from './tools/grep.js';
@@ -1638,6 +1640,12 @@ export class ToolExecutor {
       if (handler) this.register(def, handler);
     }
     this.register(reminderDefinition,createReminderHandler(this.db));
+    if (this.db) {
+      const goalHandlers = createGoalToolHandlers(this.db);
+      for (const def of goalToolDefinitions) this.register(def, goalHandlers[def.name]!);
+      const calendarHandlers = createCalendarToolHandlers(this.db);
+      for (const def of calendarToolDefinitions) this.register(def, calendarHandlers[def.name]!);
+    }
     if (this.db) {
       const spaceHandlers = createSpaceHandlers(this.db, { basePath: this.userSandboxManager?.getBasePath() });
       for (const def of spaceToolDefinitions) this.register(def, spaceHandlers[def.name]);

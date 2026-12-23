@@ -65,6 +65,26 @@ export class TopicNotes {
     return (await this.store.exists(path)) ? this.store.read(path) : undefined;
   }
 
+  async readMain(): Promise<string> {
+    return (await this.store.exists(MEMORY_MAIN_FILE)) ? this.store.read(MEMORY_MAIN_FILE) : '';
+  }
+
+  /** Replaces MEMORY.md. The previous text is journaled so the user can undo it. */
+  async writeMain(content: string, reason = 'user-edit'): Promise<void> {
+    if (content.length > TOPIC_LIMITS.mainMaxChars) throw new Error('长期记忆超过长度上限');
+    const before = await this.readMain();
+    await this.commit(MEMORY_MAIN_FILE, before, content, reason);
+  }
+
+  /** Replaces one daily note. Date must be YYYY-MM-DD. */
+  async writeDaily(date: string, content: string, reason = 'user-edit'): Promise<void> {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('日期格式应为 YYYY-MM-DD');
+    if (content.length > TOPIC_LIMITS.maxTopicChars) throw new Error('每日记录超过 64KB');
+    const path = `memory/${date}.md`;
+    const before = (await this.store.exists(path)) ? await this.store.read(path) : '';
+    await this.commit(path, before, content, reason);
+  }
+
   /** Replaces a topic's content (creating it when needed). */
   async write(name: string, content: string, reason = 'write'): Promise<void> {
     const path = this.topicPath(name);

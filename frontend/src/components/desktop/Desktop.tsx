@@ -18,6 +18,7 @@ import { DesktopFilesLayer } from './DesktopFilesLayer';
 import { NotificationCenter } from './NotificationCenter';
 import { collectDroppedFiles, isExternalFileDrag, uploadDroppedFiles } from '@/utils/dropUpload';
 import { Upload } from 'lucide-react';
+import { registerPushWorker } from '@/utils/webPush';
 import { ContextMenu } from './ContextMenu';
 import { SearchLauncher } from './SearchLauncher';
 import { LockScreen } from './LockScreen';
@@ -25,8 +26,8 @@ import { StatusBar } from './StatusBar';
 import { OnboardingOverlay } from '@/components/OnboardingOverlay';
 import { WallpaperLayer } from '@/brand/WallpaperLayer';
 
-const MobileChatApp = lazy(() =>
-  import('@/components/apps/ChatApp').then((module) => ({ default: module.ChatApp })),
+const MobileNowApp = lazy(() =>
+  import('@/components/apps/NowApp').then((module) => ({ default: module.NowApp })),
 );
 
 export function Desktop() {
@@ -40,12 +41,26 @@ export function Desktop() {
 
   useEffect(() => {
     if (!isMobile && useDesktopStore.getState().windows.length === 0) {
-      openApp('im');
+      openApp('now');
     }
   }, [isMobile, openApp]);
 
   // Connect WebSocket
   useWebSocket();
+
+  useEffect(() => {
+    void registerPushWorker();
+    const sessionId = new URLSearchParams(window.location.search).get('chatSession');
+    if (sessionId && /^[\w-]{1,128}$/.test(sessionId)) openApp('chat', { sessionId });
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; sessionId?: string } | undefined;
+      if (data?.type !== 'open-chat-session') return;
+      if (data.sessionId && /^[\w-]{1,128}$/.test(data.sessionId)) openApp('chat', { sessionId: data.sessionId });
+      else openApp('chat');
+    };
+    navigator.serviceWorker?.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker?.removeEventListener('message', onMessage);
+  }, [openApp]);
 
   // 订阅浏览器通道：X 调用 browser.navigate 且 openIfNeeded 时，若浏览器未打开则自动打开
   useEffect(() => {
@@ -161,7 +176,7 @@ export function Desktop() {
         <WallpaperLayer />
         {/* 顶部栏：设置右上角 */}
         <header className="h-12 sm:h-14 shrink-0 flex items-center justify-between px-4 z-50 relative bg-black/20 backdrop-blur-md border-b border-white/5">
-          <span className="text-sm font-medium text-desktop-text">AI 助手</span>
+          <span className="text-sm font-medium text-desktop-text">现在</span>
           <button
             className="p-2 rounded-lg hover:bg-white/10 text-desktop-muted hover:text-desktop-text transition-colors touch-manipulation"
             onClick={() => openApp('settings')}
@@ -170,10 +185,10 @@ export function Desktop() {
             <Settings size={20} />
           </button>
         </header>
-        {/* 主内容：对话区 */}
+        {/* 主内容：先看现在，对话从这里进入 */}
         <main className="flex-1 min-h-0 relative z-10">
           <Suspense fallback={<div className="h-full bg-desktop-window" />}>
-            <MobileChatApp windowId="mobile-chat" embeddedInMobile />
+            <MobileNowApp />
           </Suspense>
         </main>
         <div className="absolute inset-0 z-[60] pointer-events-none"><WindowManager /></div>
