@@ -28,15 +28,23 @@ export function NowApp() {
     setError('');
     try {
       const now = new Date();
-      const [goalRes, workRes, monthEvents] = await Promise.all([
+      const [goalRes, workRes, monthEvents] = await Promise.allSettled([
         api.listGoals(),
         api.getAssistantWorkbench(),
         api.calendarListEvents({ year: now.getFullYear(), month: now.getMonth() }),
       ]);
       const range = todayRange();
-      setGoals(goalRes.goals.filter((goal) => goal.status === 'active' || goal.status === 'paused'));
-      setWork(workRes);
-      setEvents(monthEvents.filter((event) => event.startTime >= range.start && event.startTime < range.end));
+      if (goalRes.status === 'fulfilled') {
+        setGoals(goalRes.value.goals.filter((goal) => goal.status === 'active' || goal.status === 'paused'));
+      }
+      if (workRes.status === 'fulfilled') setWork(workRes.value);
+      if (monthEvents.status === 'fulfilled') {
+        setEvents(monthEvents.value.filter((event) => event.startTime >= range.start && event.startTime < range.end));
+      }
+      const failed = [goalRes, workRes, monthEvents].find((result) => result.status === 'rejected');
+      if (failed && failed.status === 'rejected') {
+        setError(failed.reason instanceof Error ? failed.reason.message : t('now.loadFailed'));
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t('now.loadFailed'));
     } finally {

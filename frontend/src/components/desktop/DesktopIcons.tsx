@@ -172,7 +172,7 @@ export function DesktopIcons() {
       const key = String(app.id);
       const savedPos = desktopIconPositions[key];
 
-      if (savedPos) {
+      if (savedPos && !occupied.has(`${savedPos.col},${savedPos.row}`)) {
         positions.set(key, savedPos);
         occupied.add(`${savedPos.col},${savedPos.row}`);
       } else {
