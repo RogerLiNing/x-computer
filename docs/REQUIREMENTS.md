@@ -121,6 +121,7 @@
 | R082 | 按需加载模式下恢复 Skill 渐进披露：系统提示只列出可调用 Skill 的名称与简述，`skill.load` 作为基础工具按需读取正文 | 已完成 | P1 | 2026-12-22 | 2026-12-22 | 仅当当前套餐允许 skill.load 时注入目录；正文仍按需加载 |
 | R083 | 超长工具结果外置到沙箱并支持回查：上下文只保留摘要、路径和预览，完整结果写入 `tool-results/`，用 `context.recall` 分段读取 | 已完成 | P1 | 2026-12-22 | 2026-12-22 | 界面与运行记录仍保留完整工具输出；模型上下文不再塞入超长 JSON。拒绝路径穿越。toolResultSpill.test.ts |
 | R084 | 对话上下文用量按当前默认模型的真实窗口展示，不再固定写死 128K | 已完成 | P2 | 2026-12-22 | 2026-12-22 | `/api/chat/sessions/:id/context-stats` 使用模型目录的 contextWindow；前端标签跟随返回上限 |
+| R085 | 修复设置「账号」页对不限额账号崩溃：订阅接口把不限额配额输出为 -1（JSON 无 Infinity，会变成 null），前端格式化兼容 null | 已完成 | P0 | 2026-12-23 | 2026-12-23 | `/api/subscriptions/me` 用 quotaLimitsForResponse；Settings/订阅/管理后台统一 isUnlimitedLimit。subscriptionRoutes.test.ts、quotaLimits.test.ts |
 
 *新需求按上述流程追加；完成或状态变更时更新本表与关联文档。*
 
