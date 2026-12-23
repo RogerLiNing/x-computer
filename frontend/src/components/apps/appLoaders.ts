@@ -54,6 +54,10 @@ export const APP_LOADERS: Record<BuiltinAppId, AppLoader> = {
     () => import('./CalendarApp'),
     (module) => module.CalendarApp as ComponentType<AppComponentProps>,
   ),
+  now: component(
+    () => import('./NowApp'),
+    (module) => module.NowApp as ComponentType<AppComponentProps>,
+  ),
   settings: component(
     () => import('./SettingsApp'),
     (module) => module.SettingsApp as ComponentType<AppComponentProps>,

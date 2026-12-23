@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/utils/api';
+import { disableClosedPagePush, enableClosedPagePush, pushSupported } from '@/utils/webPush';
 import { openNotificationLink } from '@/utils/openNotificationLink';
 import {
   Bell,
@@ -119,10 +120,31 @@ export function PersonalAgentSettingsTab() {
   };
 
   const requestBrowserPermission = async () => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return;
-    const perm = await window.Notification.requestPermission();
-    setBrowserPerm(perm);
-    showToast(perm === 'granted' ? '已开启浏览器系统通知' : '未授予浏览器通知权限');
+    if (!pushSupported()) {
+      if (typeof window === 'undefined' || !('Notification' in window)) return;
+      const perm = await window.Notification.requestPermission();
+      setBrowserPerm(perm);
+      showToast(perm === 'granted' ? '已开启浏览器系统通知' : '未授予浏览器通知权限');
+      return;
+    }
+    try {
+      const result = await enableClosedPagePush();
+      setBrowserPerm(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
+      if (result === 'granted') showToast('已允许关掉页面后仍接收主动消息');
+      else if (result === 'denied') showToast('未授予通知权限');
+      else showToast('当前环境还不能在关掉页面后推送');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '推送订阅失败');
+    }
+  };
+
+  const stopClosedPagePush = async () => {
+    try {
+      await disableClosedPagePush();
+      showToast('已关闭页面关掉后的推送');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '取消推送失败');
+    }
   };
 
   if (loading || !data) {
@@ -159,11 +181,21 @@ export function PersonalAgentSettingsTab() {
           {browserPerm !== 'unsupported' && browserPerm !== 'granted' && (
             <button
               type="button"
-              onClick={requestBrowserPermission}
+              onClick={() => void requestBrowserPermission()}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-desktop-highlight/20 text-desktop-highlight hover:bg-desktop-highlight/30"
             >
               <Bell size={11} />
-              开启浏览器系统通知
+              开启关掉页面后的通知
+            </button>
+          )}
+          {browserPerm === 'granted' && (
+            <button
+              type="button"
+              onClick={() => void stopClosedPagePush()}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-desktop-text"
+            >
+              <Bell size={11} />
+              关闭页面关掉后的推送
             </button>
           )}
           <button

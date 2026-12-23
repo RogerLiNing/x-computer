@@ -28,6 +28,7 @@ export interface ChannelSenders {
   sendWhatsApp?: typeof sendWhatsAppMessage;
   sendEmail?: typeof sendEmail;
   broadcast?: typeof broadcastToUser;
+  sendPush?: (userId: string, payload: { title: string; body: string; sessionId?: string }) => Promise<{ delivered: number; error?: string }>;
 }
 
 export interface DispatchOutreachInput {
@@ -86,6 +87,7 @@ export class OutreachDispatcher {
       sendWhatsApp: senders.sendWhatsApp ?? sendWhatsAppMessage,
       sendEmail: senders.sendEmail ?? sendEmail,
       broadcast: senders.broadcast ?? broadcastToUser,
+      sendPush: senders.sendPush ?? (async () => ({ delivered: 0 })),
     };
   }
 
@@ -153,6 +155,20 @@ export class OutreachDispatcher {
         const msg = err instanceof Error ? err.message : String(err);
         errors.web_chat = msg;
         serverLogger.warn('personal-agent', '网页桌面触达失败', `userId=${userId} err=${msg}`);
+      }
+
+      try {
+        const pushed = await this.senders.sendPush(userId, {
+          title: `${badge} · ${title}`.slice(0, 80),
+          body: content.slice(0, 180),
+          sessionId,
+        });
+        if (pushed.delivered > 0) channelsDelivered.push('web_push');
+        else if (pushed.error) errors.web_push = pushed.error;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        errors.web_push = msg;
+        serverLogger.warn('personal-agent', '浏览器推送失败', `userId=${userId} err=${msg}`);
       }
     }
 

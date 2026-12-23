@@ -1315,7 +1315,7 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({
           query: params.query,
-          days: params.days ?? 2,
+          days: params.days ?? 30,
           topK: params.topK ?? 5,
           providerId: vec.providerId,
           modelId: vec.modelId,
@@ -1330,6 +1330,54 @@ export const api = {
     const qs = sp.toString();
     return request<{ content: string }>(`/memory/recall${qs ? `?${qs}` : ''}`);
   },
+
+  memoryReview: () =>
+    request<{
+      main: string;
+      topics: Array<{ name: string; title: string; aliases: string[]; updatedAt?: string }>;
+      daily: Array<{ date: string; excerpt: string }>;
+      journal: Array<{ at: number; file: string; reason: string }>;
+      canUndo: boolean;
+    }>('/memory/review'),
+
+  memorySaveMain: (content: string) =>
+    request<{ ok: boolean }>('/memory/main', { method: 'PUT', body: JSON.stringify({ content }) }),
+
+  memoryTopic: (name: string) =>
+    request<{ name: string; content: string }>(`/memory/topics/${encodeURIComponent(name)}`),
+
+  memorySaveTopic: (name: string, content: string) =>
+    request<{ ok: boolean }>(`/memory/topics/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify({ content }) }),
+
+  memoryDaily: (date: string) =>
+    request<{ date: string; content: string }>(`/memory/daily/${encodeURIComponent(date)}`),
+
+  memorySaveDaily: (date: string, content: string) =>
+    request<{ ok: boolean }>(`/memory/daily/${encodeURIComponent(date)}`, { method: 'PUT', body: JSON.stringify({ content }) }),
+
+  memoryUndo: () =>
+    request<{ ok: boolean; file?: string; reason?: string; error?: string }>('/memory/undo', { method: 'POST', body: JSON.stringify({}) }),
+
+  listGoals: () =>
+    request<{ goals: Array<{ id: string; title: string; detail: string; nextStep: string; status: 'active' | 'paused' | 'done' | 'dropped'; createdAt: number; updatedAt: number }> }>('/goals'),
+
+  createGoal: (body: { title: string; detail?: string; nextStep?: string }) =>
+    request<{ goal: { id: string; title: string } }>('/goals', { method: 'POST', body: JSON.stringify(body) }),
+
+  updateGoal: (id: string, body: { title?: string; detail?: string; nextStep?: string; status?: 'active' | 'paused' | 'done' | 'dropped' }) =>
+    request<{ goal: { id: string; title: string; status: string } }>(`/goals/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+
+  pushPublicKey: () =>
+    request<{ enabled: boolean; publicKey?: string }>('/push/vapid-public-key'),
+
+  pushStatus: () =>
+    request<{ enabled: boolean; subscriptions: number }>('/push/status'),
+
+  pushSubscribe: (subscription: { endpoint?: string; keys?: { p256dh?: string; auth?: string } }) =>
+    request<{ ok: boolean }>('/push/subscribe', { method: 'POST', body: JSON.stringify(subscription) }),
+
+  pushUnsubscribe: (endpoint: string) =>
+    request<{ ok: boolean }>('/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) }),
 
   /** 记忆捕获：写入当日 Daily，可选 type 为 preference/decision 时同时写入 MEMORY；传 vectorConfig 则建向量索引 */
   memoryCapture: (body: {

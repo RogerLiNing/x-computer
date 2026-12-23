@@ -109,6 +109,9 @@ export class SandboxFS {
     const resolved = path.resolve(root, userPath.replace(/^\//, ''));
     const relative = path.relative(root,resolved);
     if(relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw new Error('Path traversal detected — access denied');
+    if (relative === '.web-push-vapid.json' || relative === 'x-computer.db' || relative.startsWith('x-computer.db-')) {
+      throw new Error('Path traversal detected — access denied');
+    }
     let ancestor=resolved;
     while(true) {
       try {

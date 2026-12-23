@@ -183,6 +183,7 @@ export type BuiltinAppId =
   | 'spreadsheet'
   | 'email'
   | 'calendar'
+  | 'now'
   | 'settings'
   | 'plugin-manager'
   | 'digital-human'

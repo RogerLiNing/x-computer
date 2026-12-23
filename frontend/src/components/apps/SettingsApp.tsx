@@ -1,6 +1,7 @@
 import { deepSeekApiType, resolveLlmApiType } from '@shared/index';
 import { ScheduledRuns } from './ScheduledRuns';
 import { PersonalAgentSettingsTab } from './PersonalAgentSettingsTab';
+import { MemorySettingsTab } from './MemorySettingsTab';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { Shield, Zap, Monitor, Bot, Info, Plus, Trash2, Key, Package, FileText, ChevronDown, ChevronRight, RefreshCw, Plug, Globe, Terminal, Copy, ChevronUp, Sparkles, Music2, User, Mail, MessageSquare, Pencil, Search, Server, Edit, TestTube, CreditCard, ExternalLink, Wrench, CheckCircle, ToggleRight, BarChart2, Webhook as WebhookIcon, Clock, Activity, Link, Users, ShieldAlert, Bell, Send, Brain, Keyboard, Code, History, Loader2, Eye, AlertTriangle } from 'lucide-react';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
@@ -32,7 +33,7 @@ interface Props {
   metadata?: Record<string, unknown>;
 }
 
-type SettingsTab = 'general' | 'account' | 'profile' | 'apps' | 'about' | 'ai' | 'models' | 'mcp' | 'skills' | 'shortcuts' | 'tools' | 'media' | 'channels' | 'security' | 'servers' | 'logs' | 'flags' | 'usage' | 'webhooks' | 'schedules' | 'health' | 'hooks' | 'council' | 'auditlog' | 'templates' | 'announcements' | 'systemprompts' | 'snippets' | 'history' | 'heartbeat' | 'personal' | 'search';
+type SettingsTab = 'general' | 'account' | 'profile' | 'apps' | 'about' | 'ai' | 'models' | 'mcp' | 'skills' | 'shortcuts' | 'tools' | 'media' | 'channels' | 'security' | 'servers' | 'logs' | 'flags' | 'usage' | 'webhooks' | 'schedules' | 'health' | 'hooks' | 'council' | 'auditlog' | 'templates' | 'announcements' | 'systemprompts' | 'snippets' | 'history' | 'heartbeat' | 'personal' | 'memory' | 'search';
 
 /** 订阅与额度摘要：显示当前套餐、使用量，并提供开通/管理入口 */
 function SubscriptionSummarySection(props: { onOpenSubscription: () => void }) {
@@ -2324,6 +2325,7 @@ export function SettingsApp({ windowId, metadata }: Props) {
     { id: 'search', labelKey: 'settings.searchTab', icon: Globe },
     { id: 'schedules', labelKey: 'settings.scheduledJobs', icon: Clock },
     { id: 'personal', labelKey: 'settings.personalAgent', icon: Sparkles },
+    { id: 'memory', labelKey: 'settings.memory', icon: Brain },
     { id: 'heartbeat', labelKey: 'settings.heartbeatChecklist', icon: Activity },
     { id: 'about', labelKey: 'settings.about', icon: Info },
 
@@ -2551,6 +2553,10 @@ export function SettingsApp({ windowId, metadata }: Props) {
 
         {tab === 'personal' && (
           <PersonalAgentSettingsTab />
+        )}
+
+        {tab === 'memory' && (
+          <MemorySettingsTab />
         )}
 
         {tab === 'heartbeat' && (

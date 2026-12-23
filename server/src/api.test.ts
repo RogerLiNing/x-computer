@@ -1237,6 +1237,18 @@ describe('API', () => {
       expect(res.body.group.name).toBe('创意讨论群');
     });
 
+    it('GET /api/calendar/events 列出当前用户的本地日程', async () => {
+      const cookie = await app.locals.sessions.createCookie(TEST_USER);
+      const created = await request(app)
+        .post('/api/calendar/events')
+        .set('Cookie', cookie)
+        .send({ title: '牙医', startTime: Date.now() + 3600_000 });
+      expect(created.status).toBe(201);
+      const listed = await request(app).get('/api/calendar/events').set('Cookie', cookie);
+      expect(listed.status).toBe(200);
+      expect(listed.body.some((event: { title: string }) => event.title === '牙医')).toBe(true);
+    });
+
     it('DELETE /api/groups/:id 删除群组', async () => {
       const listRes = await request(app).get('/api/groups').set('Cookie', await app.locals.sessions.createCookie(TEST_USER));
       const group = listRes.body.groups.find((g: { name: string }) => g.name === '创意讨论群');

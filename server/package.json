@@ -16,6 +16,7 @@
   "dependencies": {
     "@slack/bolt": "^4.6.0",
     "@types/multer": "^2.0.0",
+    "@types/web-push": "^3.6.4",
     "@whiskeysockets/baileys": "^7.0.0-rc.9",
     "@x-computer/shared": "*",
     "@xmldom/xmldom": "0.9.12",
@@ -49,6 +50,7 @@
     "stripe": "^20.4.0",
     "undici": "^7.22.0",
     "uuid": "^11.0.0",
+    "web-push": "^4.0.0",
     "ws": "^8.18.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },

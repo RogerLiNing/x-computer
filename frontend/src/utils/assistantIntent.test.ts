@@ -54,8 +54,8 @@ describe('decideIntentDelivery', () => {
     expect(decideIntentDelivery({ ...idle, busy: true, hasSession: true })).toBe('draft');
   });
 
-  it('opens a fresh conversation before sending into an existing one', () => {
-    expect(decideIntentDelivery({ ...idle, hasSession: true })).toBe('new-session');
+  it('continues the current conversation instead of opening a new one', () => {
+    expect(decideIntentDelivery({ ...idle, hasSession: true })).toBe('send');
   });
 
   it('sends once the conversation is fresh and idle', () => {

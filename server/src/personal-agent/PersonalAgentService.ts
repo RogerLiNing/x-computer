@@ -16,12 +16,15 @@ import { callLLM } from '../chat/chatService.js';
 import { serverLogger } from '../observability/ServerLogger.js';
 import { OutreachDispatcher, type ChannelSenders } from './outreachDispatcher.js';
 import {
+  WATCH_CHECK_INTERVAL_MS,
+  briefingHasSubstance,
   canOutreachNow,
   countTodayOutreach,
   extractHeuristicFollowUps,
   isFollowUpDue,
   localDateKey,
   mergePersonalAgentConfig,
+  watchFingerprint,
 } from './policy.js';
 import {
   hasInitiativeContext,
@@ -49,6 +52,7 @@ import {
   type PersonalAgentState,
   type PersonalEventInput,
 } from './types.js';
+
 
 const DEFAULT_TICK_INTERVAL_MS = 5 * 60 * 1000; // 每 5 分钟巡检一次
 const MAX_FOLLOW_UPS = 100;
@@ -172,6 +176,7 @@ export class PersonalAgentService {
           : [],
         followUps: Array.isArray(parsed.followUps) ? parsed.followUps : [],
         outreachHistory: Array.isArray(parsed.outreachHistory) ? parsed.outreachHistory : [],
+        watchSnapshots: sanitizeWatchSnapshots(parsed.watchSnapshots),
       };
     } catch {
       return def;
@@ -205,6 +210,7 @@ export class PersonalAgentService {
     state.outreachHistory = Array.from(historyById.values()).sort((a, b) => a.createdAt - b.createdAt);
     state.followUps = state.followUps.slice(-MAX_FOLLOW_UPS);
     state.outreachHistory = state.outreachHistory.slice(-MAX_OUTREACH_HISTORY);
+    state.watchSnapshots = mergeWatchSnapshots(latest.watchSnapshots, state.watchSnapshots);
     await this.db.setConfig(userId, PERSONAL_AGENT_STATE_KEY, JSON.stringify(state));
   }
 
@@ -511,7 +517,8 @@ export class PersonalAgentService {
       ) {
         const decision = canOutreachNow(config, state, 'morning_briefing', 'normal', now);
         if (decision.allowed) {
-          return await this.runMorningBriefing(userId, config, state, false);
+          const briefing = await this.runMorningBriefing(userId, config, state, false);
+          if (briefing) return briefing;
         }
       }
 
@@ -524,7 +531,8 @@ export class PersonalAgentService {
       ) {
         const decision = canOutreachNow(config, state, 'evening_review', 'normal', now);
         if (decision.allowed) {
-          return await this.runEveningReview(userId, config, state, false);
+          const review = await this.runEveningReview(userId, config, state, false);
+          if (review) return review;
         }
       }
 
@@ -548,7 +556,13 @@ export class PersonalAgentService {
         if (initiative) return initiative;
       }
 
-      // 5. 闲时主动关怀与建议
+      // 5. 关注主题：先看，只有结果变了才说话
+      if (config.scenarios.eventReports && config.watchTopics.length > 0 && this.searchWeb) {
+        const watch = await this.runWatchChecks(userId, config, state);
+        if (watch) return watch;
+      }
+
+      // 6. 闲时主动关怀与建议
       if (config.scenarios.idleCare) {
         const thresholdMs = config.scenarios.idleHoursThreshold * 3600_000;
         const lastInteract = state.lastInteractionAt ?? 0;
@@ -583,10 +597,10 @@ export class PersonalAgentService {
   private async triggerNowUnlocked(userId: string, kind: Exclude<OutreachKind, 'event_report'>): Promise<OutreachRecord | null> {
     const [config, state] = await Promise.all([this.getConfig(userId), this.getState(userId)]);
     if (kind === 'morning_briefing') {
-      return this.runMorningBriefing(userId, config, state, true);
+      return (await this.runMorningBriefing(userId, config, state, true))!;
     }
     if (kind === 'evening_review') {
-      return this.runEveningReview(userId, config, state, true);
+      return (await this.runEveningReview(userId, config, state, true))!;
     }
     if (kind === 'idle_care') {
       return this.runIdleCare(userId, config, state, true);
@@ -684,10 +698,23 @@ export class PersonalAgentService {
     config: PersonalAgentConfig,
     state: PersonalAgentState,
     force: boolean,
-  ): Promise<OutreachRecord> {
+  ): Promise<OutreachRecord | null> {
     const now = this.now();
     const events = await this.getDayCalendarEvents(userId, now);
     const openFollowUps = state.followUps.filter((f) => f.status === 'open' || f.status === 'reminded' || f.status === 'snoozed');
+    if (
+      !force &&
+      !briefingHasSubstance({
+        eventCount: events.length,
+        openFollowUpCount: openFollowUps.length,
+        watchTopicCount: config.watchTopics.length,
+        lastUserMessage: state.lastUserMessage,
+      })
+    ) {
+      state.lastMorningBriefingDate = localDateKey(now);
+      await this.saveState(userId, state);
+      return null;
+    }
 
     const lines: string[] = [];
     if (events.length > 0) {
@@ -745,12 +772,17 @@ export class PersonalAgentService {
     config: PersonalAgentConfig,
     state: PersonalAgentState,
     force: boolean,
-  ): Promise<OutreachRecord> {
+  ): Promise<OutreachRecord | null> {
     const now = this.now();
     const today = localDateKey(now);
     const tomorrowEvents = await this.getDayCalendarEvents(userId, now + 24 * 3600_000);
     const doneToday = state.followUps.filter((f) => f.status === 'done' && localDateKey(f.updatedAt) === today);
     const stillOpen = state.followUps.filter((f) => f.status === 'open' || f.status === 'reminded' || f.status === 'snoozed');
+    if (!force && doneToday.length === 0 && stillOpen.length === 0 && tomorrowEvents.length === 0) {
+      state.lastEveningReviewDate = today;
+      await this.saveState(userId, state);
+      return null;
+    }
 
     const lines: string[] = [
       `今天已完成 **${doneToday.length}** 项跟进，还有 **${stillOpen.length}** 项待继续。`,
@@ -978,7 +1010,7 @@ export class PersonalAgentService {
     config: PersonalAgentConfig,
     state: PersonalAgentState,
     force: boolean,
-  ): Promise<OutreachRecord> {
+  ): Promise<OutreachRecord | null> {
     const now = this.now();
     const open = state.followUps.filter((f) => f.status === 'open' || f.status === 'reminded');
     const hints: string[] = [];
@@ -989,6 +1021,8 @@ export class PersonalAgentService {
       hints.length > 0
         ? `有一阵子没聊啦，顺手帮你看了下：${hints.join('；')}。有需要我提前处理或调研的，随时叫我。`
         : '有一阵子没聊啦，最近进展顺利吗？如果有想调研的话题、要整理的文档或待办，直接丢给我就好。';
+
+    if (!force && hints.length === 0) return null;
 
     const content = await this.polishWithLLM(
       userId,
@@ -1062,4 +1096,86 @@ export class PersonalAgentService {
     );
     return record;
   }
+
+  private async runWatchChecks(
+    userId: string,
+    config: PersonalAgentConfig,
+    state: PersonalAgentState,
+  ): Promise<OutreachRecord | null> {
+    if (!this.searchWeb) return null;
+    const now = this.now();
+    const topics = config.watchTopics.slice(0, 5);
+    let changed: { topic: string; notes: string } | null = null;
+
+    for (const topic of topics) {
+      const previous = state.watchSnapshots[topic];
+      if (previous && now - previous.checkedAt < WATCH_CHECK_INTERVAL_MS) continue;
+      let notes = '';
+      try {
+        const searched = await this.searchWeb(userId, topic);
+        notes = typeof searched === 'string' ? searched : searched.error ? '' : searched.notes;
+      } catch (err) {
+        serverLogger.warn('personal-agent', '关注主题检索失败', err instanceof Error ? err.message : String(err));
+        state.watchSnapshots[topic] = {
+          fingerprint: previous?.fingerprint ?? '',
+          checkedAt: now,
+        };
+        continue;
+      }
+      const fingerprint = watchFingerprint(notes);
+      if (!fingerprint) {
+        state.watchSnapshots[topic] = { fingerprint: previous?.fingerprint ?? '', checkedAt: now };
+        continue;
+      }
+      if (!previous?.fingerprint) {
+        state.watchSnapshots[topic] = { fingerprint, checkedAt: now };
+        continue;
+      }
+      if (previous.fingerprint === fingerprint) {
+        state.watchSnapshots[topic] = { fingerprint, checkedAt: now };
+        continue;
+      }
+      const decision = canOutreachNow(config, state, 'event_report', 'normal', now, `${topic} ${notes}`);
+      if (!decision.allowed) {
+        state.watchSnapshots[topic] = { fingerprint: previous.fingerprint, checkedAt: now };
+        continue;
+      }
+      state.watchSnapshots[topic] = { fingerprint, checkedAt: now };
+      changed = { topic, notes };
+      break;
+    }
+
+    await this.saveState(userId, state);
+    if (!changed) return null;
+    return this.executeOutreach(userId, config, state, {
+      kind: 'event_report',
+      priority: 'normal',
+      title: `关注有更新：${changed.topic}`.slice(0, 100),
+      content: `你让我盯着的「${changed.topic}」有了新结果：\n\n${changed.notes}`.slice(0, 2000),
+    });
+  }
+}
+
+function sanitizeWatchSnapshots(raw: unknown): PersonalAgentState['watchSnapshots'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const next: PersonalAgentState['watchSnapshots'] = {};
+  for (const [topic, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!topic || !value || typeof value !== 'object') continue;
+    const snapshot = value as { fingerprint?: unknown; checkedAt?: unknown };
+    if (typeof snapshot.fingerprint !== 'string' || typeof snapshot.checkedAt !== 'number') continue;
+    next[topic] = { fingerprint: snapshot.fingerprint, checkedAt: snapshot.checkedAt };
+  }
+  return next;
+}
+
+function mergeWatchSnapshots(
+  latest: PersonalAgentState['watchSnapshots'] | undefined,
+  incoming: PersonalAgentState['watchSnapshots'] | undefined,
+): PersonalAgentState['watchSnapshots'] {
+  const merged = { ...(latest ?? {}) };
+  for (const [topic, snapshot] of Object.entries(incoming ?? {})) {
+    const current = merged[topic];
+    if (!current || snapshot.checkedAt >= current.checkedAt) merged[topic] = snapshot;
+  }
+  return merged;
 }

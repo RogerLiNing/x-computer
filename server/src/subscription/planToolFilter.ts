@@ -81,6 +81,11 @@ const BASIC_TOOL_NAMES = new Set([
   'x.record_done',
   'x.schedule_run',
   'x.schedule_reminder',
+  'goal.list',
+  'goal.upsert',
+  'calendar.list',
+  'calendar.create',
+  'calendar.update',
   'x.list_scheduled_runs',
   'x.remove_scheduled_run',
 ]);

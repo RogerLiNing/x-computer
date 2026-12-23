@@ -1291,11 +1291,13 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     }
 
     let memoryStr = '';
-    try {
-      const recallRes = await api.memoryRecall({ query: text, days: 2, vectorConfig });
-      memoryStr = recallRes?.content ?? '';
-    } catch {
-      /* 召回失败则继续无记忆对话 */
+    if (vectorConfig) {
+      try {
+        const recallRes = await api.memoryRecall({ query: text, days: 30, vectorConfig });
+        memoryStr = recallRes?.content ?? '';
+      } catch {
+        /* 召回失败则继续，由服务端补召回 */
+      }
     }
     if(signal.aborted){setIsLoading(false);return;}
 
@@ -1759,7 +1761,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     inputRef.current?.focus({ preventScroll: true });
   }, [isSessionLoading, currentSessionId, embeddedInMobile]);
 
-  // 意图入口（启动器）交来的一句话：在新对话里直接开始；助手正忙时只留成草稿。
+  // 意图入口（启动器）交来的一句话：接着当前对话开始；助手正忙时只留成草稿。
   const pendingIntent = useIntentStore((s) => s.pending);
   useEffect(() => {
     if (!pendingIntent) return;
@@ -1769,10 +1771,6 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
       hasSession: currentSessionId !== null,
     });
     if (delivery === 'wait') return;
-    if (delivery === 'new-session') {
-      startNewChat();
-      return;
-    }
     const intent = useIntentStore.getState().take(pendingIntent.id);
     if (!intent) return;
     if (delivery === 'draft') {
@@ -1781,7 +1779,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
       return;
     }
     void sendMessage(intent.text);
-  }, [pendingIntent, isSessionLoading, isLoading, chatRun.isRunning, chatRun.restoring, currentSessionId, startNewChat, setInput, addNotification, sendMessage]);
+  }, [pendingIntent, isSessionLoading, isLoading, chatRun.isRunning, chatRun.restoring, currentSessionId, setInput, addNotification, sendMessage]);
 
   /** 复制消息正文到剪贴板 */
   const copyMessage = useCallback((msg: Message) => {
@@ -1907,11 +1905,13 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
           }
         : undefined;
     let memoryStr = '';
-    try {
-      const recallRes = await api.memoryRecall({ query: prevMsg.content, days: 2, vectorConfig });
-      memoryStr = recallRes?.content ?? '';
-    } catch {
-      /* ignore */
+    if (vectorConfig) {
+      try {
+        const recallRes = await api.memoryRecall({ query: prevMsg.content, days: 30, vectorConfig });
+        memoryStr = recallRes?.content ?? '';
+      } catch {
+        /* 召回失败则继续，由服务端补召回 */
+      }
     }
     const sel = llmConfig?.defaultByModality?.chat;
     const providerId = sel?.providerId ?? llmConfig?.providers?.[0]?.id;
