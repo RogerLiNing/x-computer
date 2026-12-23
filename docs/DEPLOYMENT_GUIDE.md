@@ -1,5 +1,7 @@
 # X-Computer 部署指南
 
+FRP 正式环境请先查看[生产部署技能](../.agents/skills/x-computer-deploy/SKILL.md)，其中包括 Green 64 代理配置、GitHub 拉取验证和工作流重跑步骤。
+
 本文档介绍如何将 X-Computer 部署到不同的服务器环境。
 
 ---
