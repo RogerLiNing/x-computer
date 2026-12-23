@@ -238,6 +238,11 @@ function getSessionDate(session: ChatSessionItem): Date {
   return new Date(session.updatedAt || session.createdAt);
 }
 
+function formatContextLimit(limit: number): string {
+  if (!Number.isFinite(limit) || limit <= 0) return '?';
+  return limit >= 1000 ? `${Math.round(limit / 1000)}K` : String(limit);
+}
+
 function formatSessionTime(session: ChatSessionItem): string {
   return getSessionDate(session).toLocaleTimeString('zh-CN', {
     timeZone: 'Asia/Shanghai',
@@ -2587,8 +2592,8 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
                   onClick={() => setContextTreemapOpen(true)}
                 >
                   · {contextStats.estimatedTokens >= 1000
-                    ? `~${Math.round(contextStats.estimatedTokens / 1000)}K / 128K`
-                    : `~${contextStats.estimatedTokens} / 128K`}
+                    ? `~${Math.round(contextStats.estimatedTokens / 1000)}K / ${formatContextLimit(contextStats.modelContextLimit)}`
+                    : `~${contextStats.estimatedTokens} / ${formatContextLimit(contextStats.modelContextLimit)}`}
                 </button>
               )}
               {selectedAgentId && agents.find((a) => a.id === selectedAgentId) && (

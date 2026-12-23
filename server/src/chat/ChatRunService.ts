@@ -322,7 +322,7 @@ export class ChatRunService {
     const handoffOnly = !record.coordination && !record.artifacts.length
       && (expertRuns.length > 0 || record.toolCalls.some(tool => isSchedulingTool(tool.toolName)))
       && record.toolCalls.every(tool => isSchedulingTool(tool.toolName)
-        || ['x.dispatch_agent', 'x.dispatch_team', 'x.dispatch_group', 'capability.search', 'capability.load'].includes(tool.toolName));
+        || ['x.dispatch_agent', 'x.dispatch_team', 'x.dispatch_group', 'capability.search', 'capability.load', 'skill.load', 'context.recall'].includes(tool.toolName));
     const status = this.active.has(record.id) && !['running', 'stopping'].includes(record.status)
       ? this.controllers.get(record.id)?.signal.aborted ? 'stopping' : 'running' : record.status;
     return structuredClone({ id: record.id, sessionId: record.sessionId, userMessageId: record.userMessageId,

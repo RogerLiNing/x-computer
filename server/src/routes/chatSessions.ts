@@ -19,6 +19,7 @@ import { fire as fireHook } from '../hooks/HookRegistry.js';
 import { getAssembledSystemPrompt } from '../prompts/systemCore.js';
 import { TOOL_USE_MANDATE, MEMORY_TOOL_MANDATE } from '../prompts/systemCore/mandates.js';
 import { get_encoding } from 'tiktoken';
+import { contextWindowForStoredConfig } from '../chat/contextWindow.js';
 
 /** 懒加载 tiktoken encoder */
 let _encoder: ReturnType<typeof get_encoding> | null = null;
@@ -565,7 +566,7 @@ ${transcript}
     if (session.user_id !== req.userId) { res.status(403).json({ error: 'Forbidden' }); return; }
 
     const messages = await db.getMessages(req.params.id, 5000);
-    const modelContextLimit = 128_000; // 默认 128K 上下文窗口
+    const modelContextLimit = contextWindowForStoredConfig(await db.getConfig(req.userId, 'llm_config'));
 
     // 计算各类别的字符数
     // 系统提示词不在 DB 中，从 prompt 模块估算
