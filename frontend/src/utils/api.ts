@@ -13,6 +13,26 @@ import type {
   XPackageRecord,
 } from '@x-computer/shared';
 import type { ToolCallRecord } from '@/components/shared';
+import type {
+  ActionRiskLevel,
+  AnticipationItem,
+  AutonomyTier,
+  CausalConflict,
+  CausalEdge,
+  CausalGraphState,
+  CausalNode,
+  CausalNodeType,
+  CausalRelationType,
+  CausalTraceResult,
+  EvaluateContractDecision,
+  EvolutionCategory,
+  EvolutionProposal,
+  EvolutionState,
+  ForesightSimulation,
+  IntentContract,
+  IntentContractsState,
+  X2050Overview,
+} from '@/types/x2050';
 
 export interface ChatRunArtifact { path: string; name: string; size: number; ownerName?:string }
 export type ChatRunStatus = 'running' | 'stopping' | 'completed' | 'paused' | 'interrupted' | 'failed' | 'blocked';
@@ -3029,4 +3049,153 @@ export const api = {
         requiresApiKey?: boolean;
       }>
     >('/skills'),
+
+  // ── X-2050 认知操作系统 API ──────────────────────────────────────
+
+  x2050GetOverview: () =>
+    request<X2050Overview>('/x2050/overview'),
+
+  x2050Simulate: (body: { goal: string; riskLevel?: ActionRiskLevel; estimatedCostCny?: number }) =>
+    request<{ simulation: ForesightSimulation }>('/x2050/simulate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  x2050RefreshAnticipations: () =>
+    request<{ anticipations: AnticipationItem[] }>('/x2050/anticipate', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  x2050ActOnAnticipation: (id: string, action: 'accept' | 'dismiss') =>
+    request<{ item: AnticipationItem }>(`/x2050/anticipations/${encodeURIComponent(id)}/action`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+
+  x2050AddCausalNode: (body: {
+    type: CausalNodeType;
+    label: string;
+    detail?: string;
+    confidence?: number;
+    locked?: boolean;
+    tags?: string[];
+    evidence?: string[];
+    linkToNodeId?: string;
+    relation?: CausalRelationType;
+    rationale?: string;
+  }) =>
+    request<{ node: CausalNode; edge: CausalEdge | null; graph: CausalGraphState }>('/x2050/causal/nodes', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  x2050AddCausalEdge: (body: {
+    fromId: string;
+    toId: string;
+    relation: CausalRelationType;
+    rationale?: string;
+    weight?: number;
+  }) =>
+    request<{ edge: CausalEdge; graph: CausalGraphState }>('/x2050/causal/edges', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  x2050DeleteCausalNode: (id: string) =>
+    request<{ ok: boolean }>(`/x2050/causal/nodes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  x2050TraceCausalNode: (id: string) =>
+    request<{ trace: CausalTraceResult }>(`/x2050/causal/trace/${encodeURIComponent(id)}`),
+
+  x2050CheckConflicts: (text: string) =>
+    request<{ conflicts: CausalConflict[] }>('/x2050/causal/conflicts', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+
+  x2050DiagnoseEvolution: () =>
+    request<{ proposal: EvolutionProposal }>('/x2050/evolution/diagnose', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  x2050ProposeEvolution: (body: {
+    category: EvolutionCategory;
+    title: string;
+    hypothesis: string;
+    ruleText: string;
+    sourceEvidence?: string;
+    autoPromoteIfPassed?: boolean;
+  }) =>
+    request<{ proposal: EvolutionProposal }>('/x2050/evolution/propose', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  x2050PromoteEvolution: (id: string) =>
+    request<{ proposal: EvolutionProposal; state: EvolutionState }>(`/x2050/evolution/${encodeURIComponent(id)}/promote`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  x2050RejectEvolution: (id: string) =>
+    request<{ proposal: EvolutionProposal; state: EvolutionState }>(`/x2050/evolution/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  x2050RollbackEvolution: (generation: number) =>
+    request<{ state: EvolutionState }>(`/x2050/evolution/rollback/${encodeURIComponent(String(generation))}`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  x2050CreateContract: (body: {
+    title: string;
+    objective: string;
+    autonomyTier: AutonomyTier;
+    scopeKeywords?: string[];
+    redLines?: string[];
+    maxCostCny?: number;
+    successCriteria?: string;
+    rollbackPlan?: string;
+    active?: boolean;
+  }) =>
+    request<{ contract: IntentContract; state: IntentContractsState }>('/x2050/contracts', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  x2050UpdateContract: (
+    id: string,
+    patch: Partial<{
+      title: string;
+      objective: string;
+      autonomyTier: AutonomyTier;
+      scopeKeywords: string[];
+      redLines: string[];
+      maxCostCny: number;
+      successCriteria: string;
+      rollbackPlan: string;
+      active: boolean;
+    }>,
+  ) =>
+    request<{ contract: IntentContract; state: IntentContractsState }>(`/x2050/contracts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  x2050DeleteContract: (id: string) =>
+    request<{ ok: boolean }>(`/x2050/contracts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  x2050EvaluateContract: (body: { actionSummary: string; riskLevel: ActionRiskLevel; estimatedCostCny?: number }) =>
+    request<{ decision: EvaluateContractDecision; state: IntentContractsState }>('/x2050/contracts/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };

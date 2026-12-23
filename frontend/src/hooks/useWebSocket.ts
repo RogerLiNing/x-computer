@@ -114,6 +114,9 @@ export function useWebSocket() {
         useDigitalHumanStore.getState().setActivity('alert', 5000);
         notifyIncomingBotMessage('builtin-x');
         break;
+      case 'x2050_updated':
+        window.dispatchEvent(new CustomEvent('x:x2050-updated', { detail: msg.data }));
+        break;
       case 'notification_updated':
       case 'notification_created':
         window.dispatchEvent(new Event('x:notifications-refresh'));

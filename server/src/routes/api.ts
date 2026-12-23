@@ -110,6 +110,8 @@ import { PersonalAgentService } from '../personal-agent/PersonalAgentService.js'
 import { createPersonalAgentRouter } from './personalAgent.js';
 import { WorkGroupService } from '../im-groups/WorkGroupService.js';
 import { createWorkGroupsRouter } from './workGroups.js';
+import { X2050Service } from '../x-2050/X2050Service.js';
+import { createX2050Router } from './x2050.js';
 
 const MEMORY_DIR = 'memory';
 
@@ -606,6 +608,176 @@ export function createApiRouter(
           members: group.members.map((m) => `${m.avatar} ${m.name}（${m.role}）`),
           message: `已创建项目群「${group.title}」并拉入 ${group.members.filter((m) => m.kind === 'bot').length} 位 Bot 好友开始协作。你可以打开桌面「好友」应用进群围观；如遇关键决策需要你拍板，我会暂停并通过 QQ/邮件通知你。`,
         };
+      },
+    );
+  }
+
+  const x2050Service = db
+    ? new X2050Service({
+        db,
+        getLLMConfig: (userId) => getLLMConfigForScheduler(userId),
+        personalAgentService,
+        workGroupService,
+        livingAIKernel,
+      })
+    : null;
+  if (x2050Service) {
+    router.use('/x2050', createX2050Router(x2050Service));
+
+    orchestrator.registerDynamicTool(
+      {
+        name: 'x2050.simulate_foresight',
+        displayName: '世界模型反事实推演',
+        domain: ['agent', 'chat'],
+        riskLevel: 'low',
+        requiredPermissions: [],
+        description:
+          '在执行复杂或高影响任务前，先在 X-2050 内部世界模型里模拟保守/均衡/激进三条反事实路径，结合因果约束与意图契约过滤低置信度分支，返回最优建议路径。',
+        parameters: [
+          { name: 'goal', type: 'string', description: '待推演的目标或决策', required: true },
+          { name: 'risk_level', type: 'string', description: '可选：low / medium / high', required: false },
+          { name: 'estimated_cost_cny', type: 'number', description: '可选：预计费用（元）', required: false },
+        ],
+      },
+      async (input, context) => {
+        const uid = (context as { userId?: string } | undefined)?.userId;
+        if (!uid || uid === 'anonymous') throw new Error('需要已登录用户');
+        const goal = typeof input.goal === 'string' ? input.goal.trim() : '';
+        if (!goal) throw new Error('goal 不能为空');
+        const sim = await x2050Service.simulateForesight(uid, {
+          goal,
+          riskLevel:
+            input.risk_level === 'low' || input.risk_level === 'medium' || input.risk_level === 'high'
+              ? input.risk_level
+              : undefined,
+          estimatedCostCny: typeof input.estimated_cost_cny === 'number' ? input.estimated_cost_cny : undefined,
+        });
+        return {
+          ok: true,
+          simulationId: sim.id,
+          recommendedTrajectoryId: sim.recommendedTrajectoryId,
+          recommendationReason: sim.recommendationReason,
+          contractVerdict: sim.contractVerdict,
+          causalConflicts: sim.causalConflicts,
+          trajectories: sim.trajectories,
+        };
+      },
+    );
+
+    orchestrator.registerDynamicTool(
+      {
+        name: 'x2050.record_causal_memory',
+        displayName: '记录因果记忆节点',
+        domain: ['agent', 'chat'],
+        riskLevel: 'low',
+        requiredPermissions: [],
+        description:
+          '向 X-2050 因果记忆图谱写入一个结构化节点（目标/决策/约束/偏好/事件/教训），并可选连接到已有节点以记录因果链（为什么这么决定）。',
+        parameters: [
+          { name: 'type', type: 'string', description: 'goal|decision|constraint|preference|event|lesson', required: true },
+          { name: 'label', type: 'string', description: '简短清晰的节点标题', required: true },
+          { name: 'detail', type: 'string', description: '详细原因、背景或约束说明', required: false },
+          { name: 'locked', type: 'boolean', description: '是否锁定为核心公理/硬约束', required: false },
+          { name: 'link_to_node_id', type: 'string', description: '可选：关联的目标节点 ID', required: false },
+          { name: 'relation', type: 'string', description: '可选：caused_by|leads_to|constrains|supports|supersedes|conflicts_with', required: false },
+        ],
+      },
+      async (input, context) => {
+        const uid = (context as { userId?: string } | undefined)?.userId;
+        if (!uid || uid === 'anonymous') throw new Error('需要已登录用户');
+        const validTypes = new Set(['goal', 'decision', 'constraint', 'preference', 'event', 'lesson']);
+        const type = validTypes.has(String(input.type)) ? (input.type as any) : 'decision';
+        const res = await x2050Service.recordCausalMemory(uid, {
+          type,
+          label: String(input.label ?? ''),
+          detail: typeof input.detail === 'string' ? input.detail : undefined,
+          locked: Boolean(input.locked),
+          linkToNodeId: typeof input.link_to_node_id === 'string' ? input.link_to_node_id : undefined,
+          relation: typeof input.relation === 'string' ? (input.relation as any) : undefined,
+        });
+        return { ok: true, node: res.node, edge: res.edge };
+      },
+    );
+
+    orchestrator.registerDynamicTool(
+      {
+        name: 'x2050.query_causal_graph',
+        displayName: '查询因果图谱与冲突检测',
+        domain: ['agent', 'chat'],
+        riskLevel: 'low',
+        requiredPermissions: [],
+        description: '检视因果记忆图谱节点，或检测某项计划是否与历史硬约束/偏好发生冲突。',
+        parameters: [
+          { name: 'candidate_action', type: 'string', description: '可选：待检测冲突的计划或动作描述', required: false },
+        ],
+      },
+      async (input, context) => {
+        const uid = (context as { userId?: string } | undefined)?.userId;
+        if (!uid || uid === 'anonymous') throw new Error('需要已登录用户');
+        const graph = await x2050Service.getCausalGraph(uid);
+        const conflicts =
+          typeof input.candidate_action === 'string' && input.candidate_action.trim()
+            ? await x2050Service.checkCausalConflicts(uid, input.candidate_action)
+            : [];
+        return { ok: true, nodeCount: graph.nodes.length, edgeCount: graph.edges.length, nodes: graph.nodes.slice(-20), conflicts };
+      },
+    );
+
+    orchestrator.registerDynamicTool(
+      {
+        name: 'x2050.propose_evolution',
+        displayName: '提交受控自我演化提案',
+        domain: ['agent', 'chat'],
+        riskLevel: 'low',
+        requiredPermissions: [],
+        description:
+          '向 X-2050 自我演化实验室提交一条新的认知准则、协作剧本或安全护栏提案，经安全与质量门禁自动评测，等待晋升或自动晋升（支持一键回滚）。',
+        parameters: [
+          { name: 'category', type: 'string', description: 'cognitive_rule|workflow_playbook|foresight_heuristic|guardrail', required: true },
+          { name: 'title', type: 'string', description: '提案标题', required: true },
+          { name: 'hypothesis', type: 'string', description: '预期改善的问题与假设', required: true },
+          { name: 'rule_text', type: 'string', description: '具体可执行的准则文本（30~160字）', required: true },
+        ],
+      },
+      async (input, context) => {
+        const uid = (context as { userId?: string } | undefined)?.userId;
+        if (!uid || uid === 'anonymous') throw new Error('需要已登录用户');
+        const validCats = new Set(['cognitive_rule', 'workflow_playbook', 'foresight_heuristic', 'guardrail']);
+        const proposal = await x2050Service.submitEvolutionProposal(uid, {
+          category: validCats.has(String(input.category)) ? (input.category as any) : 'cognitive_rule',
+          title: String(input.title ?? ''),
+          hypothesis: String(input.hypothesis ?? ''),
+          ruleText: String(input.rule_text ?? ''),
+          sourceEvidence: 'X 主脑自主反思提案',
+        });
+        return { ok: true, proposal };
+      },
+    );
+
+    orchestrator.registerDynamicTool(
+      {
+        name: 'x2050.evaluate_contract',
+        displayName: '校验意图契约与自主权限',
+        domain: ['agent', 'chat'],
+        riskLevel: 'low',
+        requiredPermissions: [],
+        description: '根据用户生效的意图契约（L1–L4 自主权、预算与红线）硬校验某项动作是否允许自主执行。',
+        parameters: [
+          { name: 'action_summary', type: 'string', description: '计划执行的动作描述', required: true },
+          { name: 'risk_level', type: 'string', description: 'low | medium | high', required: true },
+          { name: 'estimated_cost_cny', type: 'number', description: '预计费用（人民币元）', required: false },
+        ],
+      },
+      async (input, context) => {
+        const uid = (context as { userId?: string } | undefined)?.userId;
+        if (!uid || uid === 'anonymous') throw new Error('需要已登录用户');
+        const risk = input.risk_level === 'low' || input.risk_level === 'high' ? input.risk_level : 'medium';
+        const { decision } = await x2050Service.evaluateContractAction(uid, {
+          actionSummary: String(input.action_summary ?? ''),
+          riskLevel: risk,
+          estimatedCostCny: typeof input.estimated_cost_cny === 'number' ? input.estimated_cost_cny : 0,
+        });
+        return { ok: true, verdict: decision.verdict, reason: decision.reason, matchedContract: decision.matchedContract?.title };
       },
     );
   }
@@ -1298,7 +1470,15 @@ export function createApiRouter(
     userSandboxManager,
     db,
     subscriptionService,
-    livingAIKernel ? (userId) => livingAIKernel.getCognitiveContext(userId) : undefined,
+    livingAIKernel || x2050Service
+      ? async (userId) => {
+          const [livingCtx, x2050Ctx] = await Promise.all([
+            livingAIKernel ? livingAIKernel.getCognitiveContext(userId).catch(() => '') : Promise.resolve(''),
+            x2050Service ? x2050Service.getCompactCognitiveContext(userId).catch(() => '') : Promise.resolve(''),
+          ]);
+          return [livingCtx, x2050Ctx].filter(Boolean).join('\n\n');
+        }
+      : undefined,
     (runs) => { sharedChatRuns = runs; },
   ));
 
