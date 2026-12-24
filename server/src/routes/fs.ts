@@ -11,6 +11,7 @@ import { saveOfficeEdit } from '../office/edit.js';
 import { withSpaceFolders } from '../spaces/SpaceAwareFS.js';
 import type { SpaceDb } from '../spaces/SpaceStore.js';
 import { resolveSandboxOwnerId } from '../middleware/sandboxOwner.js';
+import { broadcastToUser } from '../wsBroadcast.js';
 import { contentRangeHeader, parseByteRange } from '../tooling/httpRange.js';
 import { getDownloadArchiveStore } from '../tooling/DownloadArchiveStore.js';
 import { clampTtlSeconds, getDirTtlInfo, TTL_PRESETS, writeTtlConfig } from '../tooling/ttlFolder.js';
@@ -122,6 +123,16 @@ async function getUserFS(
 
 export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSandboxManager, db?: SpaceDb): Router {
   const router = Router();
+
+  const notifyFsChanged = (req: Request, targetPath: string, action: string) => {
+    const owner = resolveSandboxOwnerId(req) || req.userId;
+    if (!owner || owner === 'anonymous') return;
+    const norm = targetPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    broadcastToUser(owner, {
+      type: 'fs_changed',
+      data: { path: norm, action, at: Date.now() },
+    });
+  };
 
   /** 获取当前用户沙箱在宿主机上的绝对路径（供用户查看、在终端中打开） */
   router.get('/workspace-path', async (req, res) => {
@@ -270,6 +281,7 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
           : defaultCompressDest(paths);
       const overwrite = req.body?.overwrite === true;
       const result = await compressToZip(fs, paths, dest, { overwrite });
+      notifyFsChanged(req, result.path || dest, 'compress');
       res.json({ success: true, ...result });
     } catch (err: any) {
       res.status(err?.code === 'EEXIST' ? 409 : 400).json({ error: err.message || '压缩失败' });
@@ -291,6 +303,7 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
           : defaultExtractDest(archive);
       const overwrite = req.body?.overwrite === true;
       const result = await extractZip(fs, archive, dest, { overwrite });
+      notifyFsChanged(req, result.dest || dest, 'extract');
       res.json({ success: true, ...result });
     } catch (err: any) {
       res.status(400).json({ error: err.message || '解压失败' });
@@ -385,7 +398,9 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
         res.status(400).json({ error: '文件路径或修改内容无效' }); return;
       }
       const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
-      res.json(await saveOfficeEdit(fs, body.path, body.expectedSha256, body.content));
+      const saved = await saveOfficeEdit(fs, body.path, body.expectedSha256, body.content);
+      notifyFsChanged(req, body.path, 'edit-office');
+      res.json(saved);
     } catch (error) { res.status(400).json({ error: error instanceof Error ? error.message : '修改未保存，请检查后重试' }); }
   });
 
@@ -409,6 +424,7 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
         const title = typeof content.title === 'string' ? content.title : undefined;
         const buf = await createDocx(text, title);
         await fs.writeBinaryNew(pathNorm, buf);
+        notifyFsChanged(req, pathNorm, 'write-office');
         res.json({ success: true, path: pathNorm });
         return;
       }
@@ -416,6 +432,7 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
         const sheets = Array.isArray(content.sheets) ? content.sheets as SheetData[] : [];
         const buf = createXlsx(sheets);
         await fs.writeBinaryNew(pathNorm, buf);
+        notifyFsChanged(req, pathNorm, 'write-office');
         res.json({ success: true, path: pathNorm });
         return;
       }
@@ -452,6 +469,7 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
         return;
       }
       await fs.writeOverwrite(filePath, content);
+      notifyFsChanged(req, String(filePath), 'write');
       res.json({ success: true, path: filePath });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -469,6 +487,7 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
       }
       const buf = Buffer.from(contentBase64, 'base64');
       await fs.writeBinary(filePath, buf);
+      notifyFsChanged(req, String(filePath), 'write-binary');
       res.json({ success: true, path: filePath });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -491,6 +510,7 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
       }
       const pathNorm = targetPath.replace(/^\//, '');
       await fs.writeBinary(pathNorm, file.buffer);
+      notifyFsChanged(req, pathNorm, 'upload');
       res.json({ success: true, path: pathNorm, fileName: file.originalname, size: file.size });
     } catch (err: any) {
       res.status(400).json({ error: err.message || 'Upload failed' });
@@ -509,10 +529,12 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
       if (ttlSeconds !== undefined && ttlSeconds !== null && ttlSeconds !== '') {
         const sec = clampTtlSeconds(ttlSeconds);
         const config = await writeTtlConfig(fs, dirPath, sec);
+        notifyFsChanged(req, dirPath, 'mkdir');
         res.json({ success: true, path: dirPath, ttl: { ttlSeconds: config.ttlSeconds, createdAt: config.createdAt } });
         return;
       }
       await fs.mkdir(dirPath);
+      notifyFsChanged(req, dirPath, 'mkdir');
       res.json({ success: true, path: dirPath });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -529,6 +551,7 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
         return;
       }
       await fs.delete(targetPath);
+      notifyFsChanged(req, String(targetPath), 'delete');
       res.json({ success: true, path: targetPath });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -545,6 +568,8 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
         return;
       }
       await fs.rename(oldPath, newPath);
+      notifyFsChanged(req, String(oldPath), 'rename');
+      notifyFsChanged(req, String(newPath), 'rename');
       res.json({ success: true, oldPath, newPath });
     } catch (err: any) {
       res.status(400).json({ error: err.message });

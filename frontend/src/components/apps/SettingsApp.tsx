@@ -5497,6 +5497,15 @@ function SkillsSettings() {
     load();
   }, [load]);
 
+  useEffect(() => {
+    const onSkillsChanged = () => {
+      void api.getSkills().then((list) => setSkills(list)).catch(() => {});
+      void api.getRecommendedSkills().then((rec) => setRecommended(Array.isArray(rec) ? rec : [])).catch(() => {});
+    };
+    window.addEventListener('x:skills-changed', onSkillsChanged);
+    return () => window.removeEventListener('x:skills-changed', onSkillsChanged);
+  }, []);
+
   // 配置修改后自动保存并提示
   useEffect(() => {
     if (isFirstMount.current || loading) {

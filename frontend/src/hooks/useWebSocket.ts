@@ -117,6 +117,28 @@ export function useWebSocket() {
       case 'x2050_updated':
         window.dispatchEvent(new CustomEvent('x:x2050-updated', { detail: msg.data }));
         break;
+      case 'fs_changed':
+        window.dispatchEvent(new CustomEvent('x:fs-changed', { detail: msg.data }));
+        window.dispatchEvent(new Event('x:desktop-files-changed'));
+        break;
+      case 'skills_changed':
+        window.dispatchEvent(new Event('x:skills-changed'));
+        break;
+      case 'user_config_changed': {
+        const key = msg.data?.key;
+        const val = msg.data?.value;
+        const cfg = useConfigStore.getState();
+        if (key === 'desktop_layout' && val && typeof val === 'object' && !Array.isArray(val)) {
+          cfg.setDesktopIconPositionsFromCloud(val as Record<string, { col: number; row: number }>);
+        } else if (key === 'wallpaper_id' && typeof val === 'string') {
+          cfg.setWallpaperIdFromCloud(val);
+        } else if (key === 'approval_mode' && (val === 'ask' || val === 'auto' || val === 'all')) {
+          cfg.setApprovalModeFromCloud(val);
+        } else if (key === 'x_agents' || key === 'x_agent_teams' || key === 'x_agent_groups') {
+          window.dispatchEvent(new Event('x:im-agents-changed'));
+        }
+        break;
+      }
       case 'notification_updated':
       case 'notification_created':
         window.dispatchEvent(new Event('x:notifications-refresh'));

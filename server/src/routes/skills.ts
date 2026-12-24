@@ -7,6 +7,7 @@ import { getDiscoveredSkills, getSkillContentByName, enrichSkillsWithLLMExtracti
 import { installFromSkillHub, searchSkillHub } from '../skills/install.js';
 import { installSkillFromArchive, MAX_SKILL_ARCHIVE_BYTES } from '../skills/uploadArchive.js';
 import { RECOMMENDED_SKILLS } from '../config/recommendedSkills.js';
+import { broadcastToUser } from '../wsBroadcast.js';
 
 const skillUpload = multer({
   storage: multer.memoryStorage(),
@@ -108,6 +109,9 @@ export function createSkillsRouter(
         result = await installFromSkillHub(slug, targetRoot);
       }
       if (result.ok) {
+        if (userId && userId !== 'anonymous') {
+          broadcastToUser(userId, { type: 'skills_changed', data: { action: 'install', dirName: result.dirName } });
+        }
         res.json({ success: true, message: result.message, dirName: result.dirName });
       } else {
         res.status(400).json({ error: result.message });
@@ -196,6 +200,9 @@ export function createSkillsRouter(
         res.status(400).json({ ok: false, error: result.message });
         return;
       }
+      if (userId && userId !== 'anonymous') {
+        broadcastToUser(userId, { type: 'skills_changed', data: { action: 'upload', dirName: result.dirName } });
+      }
       res.json({
         success: true,
         dirName: result.dirName,
@@ -214,6 +221,9 @@ export function createSkillsRouter(
       const userId = (req as { userId?: string }).userId;
       const result = deleteSkill(dirName, userId);
       if (result.ok) {
+        if (userId && userId !== 'anonymous') {
+          broadcastToUser(userId, { type: 'skills_changed', data: { action: 'delete', dirName } });
+        }
         res.json({ success: true });
       } else {
         res.status(400).json({ error: result.error });

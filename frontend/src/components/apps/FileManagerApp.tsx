@@ -124,6 +124,15 @@ export function FileManagerApp({ windowId, metadata }: Props) {
     loadFiles(currentPath);
   }, [currentPath, loadFiles]);
 
+  // 跨浏览器/跨标签实时同步：任何端上传、新建、重命名、删除、压缩或解压后立即刷新当前目录
+  useEffect(() => {
+    const onFsChanged = () => {
+      void loadFiles(currentPath);
+    };
+    window.addEventListener('x:fs-changed', onFsChanged);
+    return () => window.removeEventListener('x:fs-changed', onFsChanged);
+  }, [currentPath, loadFiles]);
+
   // 倒计时刷新（仅在 TTL 目录内）
   useEffect(() => {
     if (!dirTtl && !files.some((f) => f.expiresAt || f.ttlSeconds)) return;

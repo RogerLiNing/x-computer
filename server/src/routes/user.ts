@@ -89,6 +89,21 @@ async function preserveMessagingSecrets(db: AppDatabase, userId: string, key: st
   return next;
 }
 
+import { broadcastToUser } from '../wsBroadcast.js';
+
+const SYNC_VALUE_CONFIG_KEYS = new Set(['desktop_layout', 'wallpaper_id', 'approval_mode', 'render_mode']);
+const SYNC_EVENT_CONFIG_KEYS = new Set(['x_agents', 'x_agent_teams', 'x_agent_groups', 'skill_config']);
+
+function notifyUserConfigChanged(userId: string, key: string, value?: unknown): void {
+  if (!userId || userId === 'anonymous') return;
+  if (SYNC_VALUE_CONFIG_KEYS.has(key)) {
+    broadcastToUser(userId, { type: 'user_config_changed', data: { key, value } });
+  } else if (SYNC_EVENT_CONFIG_KEYS.has(key)) {
+    // 仅通知刷新事件，不广播完整内容
+    broadcastToUser(userId, { type: 'user_config_changed', data: { key } });
+  }
+}
+
 export function createUserRouter(db: AppDatabase, subscriptionService?: SubscriptionService): Router {
   const router = Router();
   router.param('key',(_req,res,next,key)=>{
@@ -248,6 +263,7 @@ export function createUserRouter(db: AppDatabase, subscriptionService?: Subscrip
       const merged = await preserveMessagingSecrets(db, userId, key, value);
       const strValue = typeof merged === 'string' ? merged : JSON.stringify(merged);
       await db.setConfig(userId, key, strValue);
+      notifyUserConfigChanged(userId, key, merged);
     }
     res.json({ success: true });
   });
@@ -278,6 +294,7 @@ export function createUserRouter(db: AppDatabase, subscriptionService?: Subscrip
     const merged = await preserveMessagingSecrets(db, userId, key, value);
     const strValue = typeof merged === 'string' ? merged : JSON.stringify(merged);
     await db.setConfig(userId, key, strValue);
+    notifyUserConfigChanged(userId, key, merged);
     res.json({ success: true, key });
   });
 
@@ -292,6 +309,7 @@ export function createUserRouter(db: AppDatabase, subscriptionService?: Subscrip
       return;
     }
     await db.deleteConfig(userId, key);
+    notifyUserConfigChanged(userId, key);
     res.json({ success: true, key });
   });
 
