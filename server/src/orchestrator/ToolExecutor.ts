@@ -33,7 +33,7 @@ import { callLLM, callLLMWithTools, callLLMGenerateImage, type LLMToolDef } from
 import { resolveLLMCredentials } from '../llm/credentialResolver.js';
 import { serverLogger } from '../observability/ServerLogger.js';
 import { getModelVisibleSkills, getDiscoveredSkills, getSkillContentByName, readSkillSidecar, deleteSkill } from '../skills/discovery.js';
-import { installFromSkillHub, installFromUrl, searchSkillHub } from '../skills/install.js';
+import { installFromGithub, installFromSkillHub, installFromUrl, parseGithubSkillSource, searchSkillHub } from '../skills/install.js';
 import { getSkillToolsToRegister } from '../skills/skillTools.js';
 import { addMessage as addXProactiveMessage, markRead as markXProactiveRead } from '../x/XProactiveMessages.js';
 import { broadcastToAppChannel } from '../wsBroadcast.js';
@@ -2179,7 +2179,7 @@ export class ToolExecutor {
       {
         name: 'skill.install',
         description:
-          '安装 Skill 到本地。source 格式：skillhub:<slug>（如 skillhub:openclaw/skills/serpapi）从 SkillHub 安装；openclaw:<slug>（如 openclaw:weather）从 OpenClaw GitHub 安装；或 url:<baseUrl>（如 url:https://example.com/skills/）从支持 index.json 的地址安装。安装后可用 skill.load 加载。',
+          '安装 Skill 到本地。source 格式：skillhub:<slug> 从 SkillHub 安装；openclaw:<slug> 从 OpenClaw 安装；github:<owner>/<repo> 或 GitHub 仓库 URL 从 GitHub 安装；url:<baseUrl> 从支持 index.json 的地址安装。也可传入 npx skills add 命令。安装后可用 skill.load 加载。',
         domain: ['chat', 'agent', 'office'],
         riskLevel: 'medium',
         parameters: [
@@ -2187,7 +2187,7 @@ export class ToolExecutor {
             name: 'source',
             type: 'string',
             description:
-              '来源：skillhub:<slug>（SkillHub 上的 slug，如 openclaw/skills/serpapi）、openclaw:<slug>（OpenClaw GitHub 上的 skill，如 weather）或 url:<baseUrl>（以 / 结尾的 index.json 根地址）',
+              '来源：skillhub:<slug>、openclaw:<slug>、github:<owner>/<repo>、GitHub 仓库 URL、npx skills add 命令，或 url:<baseUrl>（index.json 根地址）',
             required: false,
           },
           {
@@ -2211,6 +2211,23 @@ export class ToolExecutor {
         if (!raw) throw new Error('skill.install: source 必填，格式如 skillhub:openclaw/skills/serpapi');
         const skillIndex = typeof input?.skill_index === 'number' ? Math.max(0, Math.floor(input.skill_index)) : 0;
         const skillName = raw.includes('/') ? raw.split('/').pop() || raw : raw;
+        const githubSource = parseGithubSkillSource(raw);
+
+        if (githubSource) {
+          const result = await installFromGithub(githubSource, targetRoot);
+          if (result.ok) {
+            return {
+              text: `${result.message}\n安装后可调用 skill.load(name: "${result.skillName}") 加载。若该 Skill 需要 API Key，请到 设置 → Skills 中配置。`,
+              skillName: result.skillName,
+              dirName: result.dirName,
+            };
+          }
+          return {
+            text: `Skill 安装失败：${result.message}`,
+            isError: true,
+            skillName: result.skillName,
+          };
+        }
 
         if (raw.toLowerCase().startsWith('skillhub:')) {
           const slug = raw.slice(8).trim();
@@ -2225,27 +2242,7 @@ export class ToolExecutor {
               dirName: result.dirName,
             };
           }
-          // 安装失败，提供手动安装指引
-          const manualInstallGuide = `
-❌ Skill 安装失败：${result.message}
-
-### 📦 手动安装方法
-
-**方法 1：使用 Claude Code CLI**
-\`\`\`bash
-npx skills add https://github.com/op7418/${skillName}.git
-# 或
-git clone https://github.com/op7418/${skillName}.git ~/.claude/skills/${skillName.toLowerCase()}
-\`\`\`
-
-**方法 2：手动安装**
-\`\`\`bash
-cd ~/.claude/skills
-git clone https://github.com/op7418/${skillName}.git
-\`\`\`
-
-安装后可调用 \`skill.load(name: "${result.skillName}")\` 加载。`;
-          return { text: manualInstallGuide, isError: true, skillName: result.skillName };
+          return { text: `Skill 安装失败：${result.message}`, isError: true, skillName: result.skillName };
         }
 
         if (raw.toLowerCase().startsWith('openclaw:')) {
@@ -2262,18 +2259,7 @@ git clone https://github.com/op7418/${skillName}.git
               dirName: result.dirName,
             };
           }
-          const manualInstallGuide = `
-❌ Skill 安装失败：${result.message}
-
-### 📦 手动安装方法
-
-\`\`\`bash
-cd ~/.claude/skills
-git clone https://github.com/${slug}.git
-\`\`\`
-
-安装后可调用 \`skill.load(name: "${result.skillName}")\` 加载。`;
-          return { text: manualInstallGuide, isError: true, skillName: result.skillName };
+          return { text: `Skill 安装失败：${result.message}`, isError: true, skillName: result.skillName };
         }
 
         if (raw.toLowerCase().startsWith('url:')) {
@@ -2289,20 +2275,7 @@ git clone https://github.com/${slug}.git
               dirName: result.dirName,
             };
           }
-          const manualInstallGuide = `
-❌ Skill 安装失败：${result.message}
-
-### 📦 手动安装方法
-
-Skill 通常托管在 GitHub，请访问项目页面获取安装说明，或手动克隆：
-
-\`\`\`bash
-cd ~/.claude/skills
-git clone <repository-url>
-\`\`\`
-
-安装后可调用 \`skill.load(name: "${result.skillName}")\` 加载。`;
-          return { text: manualInstallGuide, isError: true, skillName: result.skillName };
+          return { text: `Skill 安装失败：${result.message}`, isError: true, skillName: result.skillName };
         }
 
         // 没有前缀时，尝试作为 skillhub slug 安装（自动添加前缀）
@@ -2315,32 +2288,11 @@ git clone <repository-url>
               dirName: result.dirName,
             };
           }
-          // 安装失败，提供手动安装指引
-          const hostname = raw.includes('/') ? `github.com/${raw.split('/').slice(0, 2).join('/')}` : 'github.com';
-          const manualInstallGuide = `
-❌ Skill 安装失败：${result.message}
-
-### 📦 手动安装方法
-
-**方法 1：使用 Claude Code CLI**
-\`\`\`bash
-npx skills add https://${hostname}/${skillName}.git
-# 或
-git clone https://${hostname}/${skillName}.git ~/.claude/skills/${skillName.toLowerCase()}
-\`\`\`
-
-**方法 2：手动安装**
-\`\`\`bash
-cd ~/.claude/skills
-git clone https://${hostname}/${skillName}.git
-\`\`\`
-
-安装后可调用 \`skill.load(name: "${result.skillName}")\` 加载。`;
-          return { text: manualInstallGuide, isError: true, skillName: result.skillName };
+          return { text: `Skill 安装失败：${result.message}。如果这是 GitHub 仓库，请改用完整地址，例如 https://github.com/owner/repo`, isError: true, skillName: result.skillName };
         }
 
         return {
-          text: 'skill.install: source 须以 skillhub:、openclaw: 或 url: 开头，例如 skillhub:openclaw/skills/serpapi、openclaw:weather 或 url:https://example.com/skills/',
+          text: 'skill.install: source 须以 skillhub:、openclaw:、github: 或 url: 开头，或直接给 GitHub 仓库地址，例如 skillhub:openclaw/skills/serpapi、github:owner/repo 或 https://github.com/owner/repo',
           isError: true,
         };
       },

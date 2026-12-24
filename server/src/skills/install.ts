@@ -1,5 +1,5 @@
 /**
- * Skill 安装：从 SkillHub 或 URL（index.json 格式）拉取并安装 Skill 到 skills 目录。
+ * Skill 安装：从 SkillHub、GitHub 仓库或 URL（index.json 格式）拉取并安装 Skill 到 skills 目录。
  * 安装前会检测 npm/npx，缺失时尝试自动安装。
  * @see docs/SKILLS_SELF_INSTALL_PLAN.md
  */
@@ -10,6 +10,7 @@ import path from 'path';
 import os from 'os';
 import { getSkillsRoot } from './discovery.js';
 import { assertPublicHttpUrl, safeFetch } from '../security/ssrf.js';
+import { installSkillFromArchive, MAX_SKILL_ARCHIVE_BYTES } from './uploadArchive.js';
 
 const SAFE_NAME = /^[a-zA-Z0-9._-]+$/;
 
@@ -664,4 +665,144 @@ export async function installFromUrl(
     ? `已从 URL 安装 Skill: ${skill.name}（含 npm 依赖，支持 npx 调用）`
     : `已从 URL 安装 Skill: ${skill.name}，但 npm install 失败: ${npmResult.error ?? '未知错误'}，可在 skills/${skill.name} 中手动执行 npm install`;
   return { ok: true, message: msg, skillName: skill.name, dirName: skill.name };
+}
+
+const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const GITHUB_REPO = /^[A-Za-z0-9._-]{1,100}$/;
+const GITHUB_REF = /^[A-Za-z0-9._/-]{1,200}$/;
+const GITHUB_SKILL = /^[A-Za-z0-9._-]{1,64}$/;
+
+export type GithubSkillSource = {
+  owner: string;
+  repo: string;
+  skill?: string;
+  ref?: string;
+};
+
+function cleanGithubRepo(repo: string): string {
+  return repo.replace(/\.git$/i, '');
+}
+
+function asGithubSource(owner: string, repo: string, skill?: string, ref?: string): GithubSkillSource | null {
+  const cleanRepo = cleanGithubRepo(repo);
+  if (!GITHUB_OWNER.test(owner) || !GITHUB_REPO.test(cleanRepo) || cleanRepo === '.' || cleanRepo === '..') return null;
+  if (skill && !GITHUB_SKILL.test(skill)) return null;
+  if (ref && (!GITHUB_REF.test(ref) || ref.includes('..'))) return null;
+  return { owner, repo: cleanRepo, ...(skill ? { skill } : {}), ...(ref ? { ref } : {}) };
+}
+
+/** 识别 GitHub 仓库地址、github:owner/repo，以及 npx skills add 命令。 */
+export function parseGithubSkillSource(raw: string): GithubSkillSource | null {
+  let text = String(raw || '').trim();
+  if (!text) return null;
+  if (text.toLowerCase().startsWith('url:')) text = text.slice(4).trim();
+
+  let skill: string | undefined;
+  const npx = text.match(/^npx\s+skills\s+add\s+(\S+)(?:\s+--skill\s+(\S+))?/i);
+  if (npx) {
+    text = npx[1]!.replace(/^['"]|['"]$/g, '');
+    skill = npx[2]?.replace(/^['"]|['"]$/g, '');
+  }
+
+  const prefixed = text.match(/^github:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?$/i);
+  if (prefixed) return asGithubSource(prefixed[1]!, prefixed[2]!, skill);
+
+  try {
+    const url = new URL(text);
+    if (!/^https?:$/i.test(url.protocol)) return null;
+    if (!/^(www\.)?github\.com$/i.test(url.hostname)) return null;
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (parts.length < 2) return null;
+    const ref = parts[2] === 'tree' && parts[3] ? parts.slice(3).join('/') : undefined;
+    const skillFromQuery = url.searchParams.get('skill') || undefined;
+    return asGithubSource(parts[0]!, parts[1]!, skill || skillFromQuery, ref);
+  } catch {
+    return null;
+  }
+}
+
+function githubAuthHeaders(): Record<string, string> {
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  return {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'X-Computer-SkillInstall',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+function githubZipCandidates(source: GithubSkillSource): string[] {
+  const base = `https://codeload.github.com/${source.owner}/${source.repo}/zip`;
+  if (!source.ref) return [`${base}/HEAD`];
+  const refPath = source.ref.split('/').map(encodeURIComponent).join('/');
+  return [`${base}/refs/heads/${refPath}`, `${base}/refs/tags/${refPath}`, `${base}/${refPath}`];
+}
+
+export async function installFromGithub(
+  source: GithubSkillSource | string,
+  targetRoot?: string,
+  fetchImpl: typeof safeFetch = safeFetch,
+): Promise<SkillInstallResult> {
+  const parsed = typeof source === 'string' ? parseGithubSkillSource(source) : source;
+  if (!parsed) {
+    return { ok: false, message: '不是有效的 GitHub 技能仓库地址' };
+  }
+  const skillsRoot = targetRoot ?? getSkillsRoot();
+  let lastError = '下载 GitHub 仓库失败';
+  for (const zipUrl of githubZipCandidates(parsed)) {
+    try {
+      await assertPublicHttpUrl(zipUrl);
+      const res = await fetchImpl(zipUrl, {
+        headers: githubAuthHeaders(),
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (res.status === 404) {
+        lastError = `未找到 GitHub 仓库 ${parsed.owner}/${parsed.repo}`;
+        await res.body?.cancel();
+        continue;
+      }
+      if (!res.ok) {
+        lastError = `下载 GitHub 仓库失败: HTTP ${res.status}`;
+        await res.body?.cancel();
+        continue;
+      }
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (buffer.length > MAX_SKILL_ARCHIVE_BYTES) {
+        return {
+          ok: false,
+          message: `GitHub 仓库压缩包超过大小限制（最大 ${Math.round(MAX_SKILL_ARCHIVE_BYTES / 1024 / 1024)} MB）`,
+          skillName: parsed.skill || parsed.repo,
+          dirName: parsed.skill || parsed.repo,
+        };
+      }
+      const installed = await installSkillFromArchive({
+        buffer,
+        originalName: `${parsed.repo}.zip`,
+        targetRoot: skillsRoot,
+        onlySkill: parsed.skill,
+      });
+      if (!installed.ok) {
+        return {
+          ok: false,
+          message: installed.message,
+          skillName: parsed.skill || parsed.repo,
+          dirName: installed.dirName || parsed.skill || parsed.repo,
+        };
+      }
+      const first = installed.installed[0];
+      return {
+        ok: true,
+        message: installed.message,
+        skillName: first?.name || first?.dirName || parsed.repo,
+        dirName: first?.dirName || parsed.repo,
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return {
+    ok: false,
+    message: lastError,
+    skillName: parsed.skill || parsed.repo,
+    dirName: parsed.skill || parsed.repo,
+  };
 }
