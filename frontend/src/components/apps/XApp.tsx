@@ -7,7 +7,7 @@ import { shouldSubmitChat } from './ChatApp/chatHelpers';
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Brain, Send, Loader2, Bell, Key, HelpCircle, Info, Sparkles, Play, Clock, Bot, User, ChevronDown, ChevronRight, CheckCircle2, Copy, Check, Users, MessageCircle, Square, MessageSquare, Plus, GitBranch, Network, Dna, Shield, RefreshCw } from 'lucide-react';
+import { Brain, Send, Loader2, Bell, Key, HelpCircle, Info, Sparkles, Play, Clock, Bot, User, ChevronDown, ChevronRight, CheckCircle2, Copy, Check, Users, MessageCircle, Square, MessageSquare, Plus, GitBranch, Network, Dna, Shield, RefreshCw, Wand2, X } from 'lucide-react';
 import { useDesktopStore } from '@/store/desktopStore';
 import { useConnectionStore } from '@/store/connectionStore';
 import { useLLMConfigStore } from '@/store/llmConfigStore';
@@ -17,7 +17,8 @@ import { useTaskStore } from '@/store/taskStore';
 import { setMiniAppsFromApi } from '@/appRegistry';
 import { api, type ChatRunSnapshot, type ChatRunArtifact } from '@/utils/api';
 import { buildComputerContext, formatComputerContextForPrompt, formatTaskSummaryForPrompt } from '@/utils/computerContext';
-import { MarkdownContent, ToolCallBlock as SharedToolCallBlock, type ToolCallRecord } from '@/components/shared';
+import { MarkdownContent, ToolCallBlock as SharedToolCallBlock, UserMessageContent, formatMessageWithSkills, type SkillMetaLite, type ToolCallRecord } from '@/components/shared';
+import { CommandPalette, type Command } from './ChatApp/CommandPalette';
 import { LivingAIStatusPanel } from './XApp/LivingAIStatusPanel';
 import { X2050WorldForesightView } from './XApp/X2050WorldForesightView';
 import { X2050CausalGraphView } from './XApp/X2050CausalGraphView';
@@ -211,6 +212,48 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
   const [x2050Loading, setX2050Loading] = useState(false);
   const [x2050Error, setX2050Error] = useState<string | null>(null);
   const [pendingSimGoal, setPendingSimGoal] = useState<string | undefined>(undefined);
+  const [availableSkills, setAvailableSkills] = useState<SkillMetaLite[]>([]);
+  const [selectedSkills, setSelectedSkills] = useState<SkillMetaLite[]>([]);
+  const [skillMenuOpen, setSkillMenuOpen] = useState(false);
+  const [skillQuery, setSkillQuery] = useState('');
+  const [skillMenuPos, setSkillMenuPos] = useState({ top: 0, left: 0 });
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listSkills()
+      .then((list) => {
+        if (!cancelled) setAvailableSkills(list ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableSkills([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const skillCommands: Command[] = availableSkills.map((s) => ({
+    id: `skill:${s.dirName || s.id}`,
+    name: `/${s.name || s.dirName || s.id}`,
+    description: s.description || s.dirName || s.name,
+    icon: <Wand2 size={13} />,
+    group: 'skill',
+    skill: { id: s.id, name: s.name, dirName: s.dirName || s.id, description: s.description ?? '' },
+  }));
+
+  const handleXSkillPick = (cmd: Command) => {
+    setSkillMenuOpen(false);
+    setSkillQuery('');
+    if (cmd.skill) {
+      const picked = cmd.skill;
+      setInput((prev) => prev.replace(/(^|\s)\/[^\s]*$/, '$1'));
+      setSelectedSkills((prev) =>
+        prev.some((s) => s.id === picked.id || (s.dirName && s.dirName === picked.dirName)) ? prev : [...prev, picked],
+      );
+      setTimeout(() => inputRef.current?.focus(), 0);
+    }
+  };
 
   const loadX2050Overview = useCallback(async (silent = false) => {
     if (!silent) setX2050Loading(true);
@@ -441,13 +484,16 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
   }, [messages, xProactiveMessages]);
 
   const handleSend = async () => {
-    const text = input.trim();
+    const rawText = input.trim();
+    const text = selectedSkills.length > 0 ? formatMessageWithSkills(selectedSkills, rawText) : rawText;
     if (!text || loading || sessionLoading || chatRun.restoring || chatRun.isRunning) return;
     const sendEpoch = ++sessionRequestRef.current;
     activeRunIdRef.current = null;
     const controller = new AbortController();
     streamControllerRef.current = controller;
     setInput('');
+    setSelectedSkills([]);
+    setSkillMenuOpen(false);
     if (inputRef.current) inputRef.current.style.height = 'auto';
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
@@ -1128,7 +1174,7 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
                           <MarkdownContent content={m.content || (loading ? '…' : '')} />
                         </div>
                       ) : (
-                        <span className="whitespace-pre-wrap">{m.content}</span>
+                        <UserMessageContent content={m.content} skills={availableSkills} />
                       )}
                     </div>
                   )}
@@ -1199,22 +1245,82 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
           </div>
           <div className="shrink-0 px-3 py-2 border-t border-white/5 bg-white/[0.02]">
             {draftSaveFailed && <p role="alert" className="text-sm text-amber-300">草稿没能存好，关页面前请先复制这段话。</p>}
-            <div className="flex items-end gap-2 bg-white/5 rounded-xl px-3 py-2 border border-white/10 focus-within:border-desktop-highlight/30 transition-colors">
+            <div className="flex flex-col gap-1.5 bg-white/5 rounded-xl px-3 py-2 border border-white/10 focus-within:border-desktop-highlight/30 transition-colors">
+              {selectedSkills.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {selectedSkills.map((sk) => (
+                    <span
+                      key={sk.dirName || sk.id}
+                      title={sk.description ? `${sk.name}：${sk.description}` : sk.name}
+                      className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-200"
+                    >
+                      <Wand2 size={11} className="text-amber-300 shrink-0" />
+                      <span>技能</span>
+                      <span className="opacity-50">·</span>
+                      <span className="max-w-[160px] truncate">{sk.name || sk.dirName || sk.id}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedSkills((prev) =>
+                            prev.filter((item) => (item.dirName || item.id) !== (sk.dirName || sk.id)),
+                          )
+                        }
+                        className="ml-0.5 rounded-full p-0.5 hover:bg-amber-400/20 text-amber-300 hover:text-amber-100"
+                        title="移除技能"
+                      >
+                        <X size={10} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-end gap-2">
               <textarea
                 ref={inputRef}
                 value={input}
                 onChange={(e) => {
-                  setInput(e.target.value);
+                  const val = e.target.value;
+                  setInput(val);
                   e.target.style.height = 'auto';
                   e.target.style.height = Math.min(e.target.scrollHeight, 120) + 'px';
+                  const m = val.match(/(?:^|\s)\/([^\s]*)$/);
+                  if (m && availableSkills.length > 0) {
+                    setSkillQuery(m[1] ?? '');
+                    const rect = inputRef.current?.getBoundingClientRect();
+                    if (rect) {
+                      const h = 256;
+                      const gap = 8;
+                      const top = rect.top >= h + gap ? rect.top - h - 4 : Math.min(rect.bottom + 4, window.innerHeight - h - gap);
+                      const left = Math.max(gap, Math.min(rect.left, window.innerWidth - 360 - gap));
+                      setSkillMenuPos({ top: Math.max(gap, top), left });
+                    }
+                    setSkillMenuOpen(true);
+                  } else {
+                    setSkillMenuOpen(false);
+                  }
                 }}
                 onKeyDown={(e) => {
+                  if (skillMenuOpen) {
+                    if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key)) {
+                      e.preventDefault();
+                      return;
+                    }
+                  }
+                  if (e.key === 'Backspace' && input === '' && selectedSkills.length > 0) {
+                    e.preventDefault();
+                    setSelectedSkills((prev) => prev.slice(0, -1));
+                    return;
+                  }
                   if (shouldSubmitChat(e)) {
                     e.preventDefault();
                     handleSend();
                   }
                 }}
-                placeholder="和 X 说点什么… (Shift+Enter 换行，Enter 发送)"
+                placeholder={
+                  selectedSkills.length > 0
+                    ? '输入你的具体要求，X 将结合上方已选技能执行…'
+                    : '和 X 说点什么… (输入 / 引用技能，Shift+Enter 换行，Enter 发送)'
+                }
                 className="flex-1 bg-transparent outline-none text-xs text-desktop-text resize-none max-h-[120px] placeholder:text-desktop-muted/50 leading-relaxed min-h-[24px] py-0.5"
                 rows={1}
                 disabled={loading || sessionLoading}
@@ -1233,16 +1339,25 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
               {(loading || chatRun.isRunning) ? <button type="button" onClick={() => void stopRun()} disabled={chatRun.run?.status === 'stopping'} title="停止执行" className="p-2 rounded-lg bg-red-500/15 text-red-400"><Square size={14} /></button> : <button
                 type="button"
                 onClick={handleSend}
-                disabled={sessionLoading || chatRun.restoring || !input.trim()}
+                disabled={sessionLoading || chatRun.restoring || (!input.trim() && selectedSkills.length === 0)}
                 className={`p-1.5 rounded-lg transition-all shrink-0 mb-0.5 ${
-                  input.trim() && !loading
+                  (input.trim() || selectedSkills.length > 0) && !loading
                     ? 'bg-desktop-highlight hover:bg-desktop-highlight/80 text-white'
                     : 'bg-white/5 text-desktop-muted'
                 }`}
               >
                 <Send size={13} />
               </button>}
+              </div>
             </div>
+            <CommandPalette
+              query={skillQuery}
+              visible={skillMenuOpen}
+              position={skillMenuPos}
+              commands={skillCommands}
+              onSelect={handleXSkillPick}
+              onClose={() => setSkillMenuOpen(false)}
+            />
           </div>
         </section>
       </div>

@@ -42,7 +42,9 @@ import { MemoryService } from '../memory/MemoryService.js';
 import { VectorStore } from '../memory/vectorStore.js';
 import { callEmbedding } from '../memory/embeddingService.js';
 import { createChatSessionRouter, createSharedSessionRouter } from './chatSessions.js';
-import { createAgentsRouter } from './agents.js';
+import { createAgentsRouter, loadAgentsFromDb } from './agents.js';
+import { resolveBotAllowedTools } from '../agents/botMemory.js';
+import { registerSupervisorTools } from '../orchestrator/tools/supervisorTools.js';
 import { createMcpRouter } from './mcp.js';
 import { createAppsRouter } from './apps.js';
 import { createPackagesRouter } from './packages.js';
@@ -555,6 +557,69 @@ export function createApiRouter(
         db,
         getLLMConfig: (userId) => getLLMConfigForScheduler(userId),
         personalAgentService,
+        runAgent: async ({ userId, question, systemPrompt, context, botId, allowedToolNames, maxSteps }) => {
+          const llmConfig = await getLLMConfigForScheduler(userId);
+          if (!llmConfig?.providerId || !llmConfig?.modelId) return null;
+          if (ensureUserMcpForScheduler) await ensureUserMcpForScheduler(userId);
+          let resolvedAllowedTools = allowedToolNames;
+          let extraBotSkillHint = '';
+          if (botId && resolvedAllowedTools === undefined) {
+            const bots = await loadAgentsFromDb(db, userId).catch(() => []);
+            const bot = bots.find((b) => b.id === botId);
+            if (bot) {
+              const allToolNames = orchestrator.getTools(userId).map((t) => t.name);
+              resolvedAllowedTools = resolveBotAllowedTools(allToolNames, bot);
+              if (bot.skillIds?.length) {
+                extraBotSkillHint = `你已装备以下专属技能（需要时用 skill.load 按目录名或名称加载全文）：${bot.skillIds.join('、')}`;
+              }
+            }
+          }
+          const baseSystem = botId ? '' : await getSystemPromptForScheduler(userId).catch(() => '');
+          const mergedSystem = [baseSystem, systemPrompt, extraBotSkillHint].filter(Boolean).join('\n\n');
+          const toolCalls: Array<{
+            id: string;
+            toolName: string;
+            input?: Record<string, unknown>;
+            output?: unknown;
+            error?: string;
+            duration?: number;
+            status: 'completed' | 'failed';
+          }> = [];
+          const res = await orchestrator.runChatAgentLoop({
+            messages: [
+              ...(context ? [{ role: 'user' as const, content: `【背景参考】\n${context}` }] : []),
+              { role: 'user' as const, content: question },
+            ],
+            systemPrompt: mergedSystem,
+            llmConfig: {
+              providerId: llmConfig.providerId,
+              modelId: llmConfig.modelId,
+              baseUrl: llmConfig.baseUrl,
+              apiKey: llmConfig.apiKey,
+              apiType: llmConfig.apiType,
+            },
+            userId,
+            ...(resolvedAllowedTools !== undefined ? { allowedToolNames: resolvedAllowedTools } : {}),
+            maxSteps: maxSteps ?? 16,
+            toolLoadingMode: 'on_demand',
+            onToolEvent: (ev) => {
+              if (ev.type === 'tool_complete' && ev.id && ev.toolName) {
+                toolCalls.push({
+                  id: ev.id,
+                  toolName: ev.toolName,
+                  output: ev.output,
+                  error: ev.error,
+                  duration: ev.duration,
+                  status: ev.error ? 'failed' : 'completed',
+                });
+              }
+            },
+          });
+          return {
+            content: res.content,
+            toolCalls,
+          };
+        },
       })
     : null;
   const channelTransport = db ? createChannelReplyTransport(db.getConfig.bind(db)) : undefined;
@@ -850,6 +915,30 @@ export function createApiRouter(
         return { ok: skill.safetyPassed, skill };
       },
     );
+  }
+
+  if (db) {
+    registerSupervisorTools({
+      db,
+      orchestrator,
+      getSkillsRoot: (userId) => getSkillsRoot(userId),
+      getUserWorkspaceRoot: userSandboxManager
+        ? (uid) => userSandboxManager.getUserWorkspaceRoot(uid)
+        : undefined,
+      synthesizeSkill: x2050Service
+        ? (uid, input) => x2050Service.synthesizeSkillFromExperience(uid, input)
+        : undefined,
+      reloadUserMcp:
+        mcpEnabled && userSandboxManager
+          ? (uid) =>
+              loadMcpAndRegisterForUser(
+                orchestrator,
+                uid,
+                userSandboxManager.getUserWorkspaceRoot.bind(userSandboxManager),
+                db.getConfig.bind(db),
+              )
+          : undefined,
+    });
   }
 
   const ensureUserMcpForScheduler =

@@ -155,7 +155,7 @@ export const AppWindowFrame = React.memo(function AppWindowFrame({ window: win }
       </div>
 
       {/* Content */}
-      <div className="flex-1 bg-desktop-window overflow-hidden">
+      <div className="flex-1 min-h-0 bg-desktop-window overflow-hidden">
         <AppContent appId={win.appId} windowId={win.id} metadata={win.metadata} />
       </div>
 

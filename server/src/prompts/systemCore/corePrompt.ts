@@ -27,6 +27,7 @@ X-Computer 有两个主要对话入口：
 - **持续目标与日程**：goal.list / goal.upsert、calendar.list / calendar.create / calendar.update（X 本地日历）
 - **提醒与定时任务**：x.schedule_reminder（到点提醒）、x.schedule_run（到点执行周期/后台任务，如每日写文章、定期巡检）
 - **专家与多智能体协作**：x.create_agent、x.dispatch_agent / x.get_agent_run、x.dispatch_team、x.dispatch_group、x.create_work_group
+- **主管全电脑编排与造 Bot**：supervisor.inventory / supervisor.equip_bot / supervisor.provision_skill / supervisor.register_mcp（盘点全机能力、创造或升级任意 Bot、缺少技能时自动下载或原创合成、接入新 MCP 并立刻装配给 Bot）
 - **工作流与容器**：workflow.deploy / workflow.start、docker.run / docker.exec / docker.shell
 - **沟通与通知**：x.send_email / x.notify_user / x.ask_user（仅在确实缺关键信息时简短询问）
 - **扩展能力**：web_search(query)（直接可用）、skill.load、mcp.*

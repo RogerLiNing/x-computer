@@ -27,6 +27,7 @@ interface DesktopStore {
   resizeWindow: (windowId: string, w: number, h: number) => void;
   setWindowTitle: (windowId: string, title: string) => void;
   setWindowMetadata: (windowId: string, metadata: Record<string, unknown>) => void;
+  reorderWindow: (draggedId: string, targetId: string) => void;
 }
 
 // ── Store ──────────────────────────────────────────────────
@@ -208,5 +209,19 @@ export const useDesktopStore = create<DesktopStore>((set, get) => ({
     set((s) => ({
       windows: s.windows.map((w) => (w.id === windowId ? { ...w, metadata } : w)),
     }));
+  },
+
+  reorderWindow: (draggedId, targetId) => {
+    if (!draggedId || !targetId || draggedId === targetId) return;
+    set((s) => {
+      const from = s.windows.findIndex((w) => w.id === draggedId);
+      const to = s.windows.findIndex((w) => w.id === targetId);
+      if (from < 0 || to < 0 || from === to) return s;
+      const next = [...s.windows];
+      const [moved] = next.splice(from, 1);
+      if (!moved) return s;
+      next.splice(to, 0, moved);
+      return { windows: next };
+    });
   },
 }));

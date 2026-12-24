@@ -16,13 +16,15 @@ const API_BASE = '/api';
 export function Taskbar() {
   const {
     windows, activeWindowId,
-    openApp, focusWindow, minimizeWindow, closeWindow,
+    openApp, focusWindow, minimizeWindow, closeWindow, reorderWindow,
   } = useDesktopStore();
   const { taskbarPinned, toggleSearch } = useConfigStore();
   const { connected } = useConnectionStore();
   useAppRegistryRevision();
 
   const [clock, setClock] = useState(new Date());
+  const [draggedWindowId, setDraggedWindowId] = useState<string | null>(null);
+  const [dragOverWindowId, setDragOverWindowId] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setClock(new Date()), 30_000);
@@ -46,20 +48,13 @@ export function Taskbar() {
     return out;
   }, [taskbarPinned]);
 
-  const pinnedSet = useMemo(() => new Set(pinnedList.map((id) => String(id))), [pinnedList]);
-
-  // 未固定在任务栏、但当前已打开或已最小化的窗口（如 Bot 对话窗、群聊窗、小程序、日历等）
-  const unpinnedWindows = useMemo(
-    () => windowList.filter((w) => !pinnedSet.has(String(w.appId))),
-    [windowList, pinnedSet],
-  );
-
   const renderWindowButton = (win: AppWindow) => {
     const app = getApp(win.appId);
     const label = win.title || getAppTitle(win.appId);
     const isActive = win.id === activeWindowId && !win.isMinimized;
     const isMinimized = win.isMinimized;
     const isMiniApp = app?.source === 'miniapp';
+    const isDragTarget = dragOverWindowId === win.id && draggedWindowId !== win.id;
     const miniAppIconUrl = isMiniApp
       ? `${API_BASE}/apps/sandbox/${encodeURIComponent(getUserId())}/apps/${win.appId}/icon.png`
       : '';
@@ -67,8 +62,35 @@ export function Taskbar() {
     return (
       <div
         key={win.id}
+        data-taskbar-window-id={win.id}
         role="button"
         tabIndex={0}
+        draggable
+        onDragStart={(e) => {
+          setDraggedWindowId(win.id);
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('application/x-taskbar-window', win.id);
+        }}
+        onDragOver={(e) => {
+          if (!draggedWindowId || draggedWindowId === win.id) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          setDragOverWindowId(win.id);
+        }}
+        onDragLeave={() => {
+          if (dragOverWindowId === win.id) setDragOverWindowId(null);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const fromId = draggedWindowId || e.dataTransfer.getData('application/x-taskbar-window');
+          if (fromId && fromId !== win.id) reorderWindow?.(fromId, win.id);
+          setDraggedWindowId(null);
+          setDragOverWindowId(null);
+        }}
+        onDragEnd={() => {
+          setDraggedWindowId(null);
+          setDragOverWindowId(null);
+        }}
         title={isMinimized ? `${label}（已最小化，点击还原）` : isActive ? `${label}（点击最小化）` : `${label}（点击切换）`}
         onClick={() => {
           if (isActive) {
@@ -84,13 +106,13 @@ export function Taskbar() {
             else focusWindow(win.id);
           }
         }}
-        className={`h-9 sm:h-10 min-w-[40px] sm:min-w-[104px] max-w-[168px] shrink-0 rounded-lg px-2 sm:px-2.5 flex items-center gap-2 transition-all relative group cursor-pointer touch-manipulation border ${
+        className={`h-9 sm:h-10 min-w-[40px] sm:min-w-[104px] max-w-[168px] shrink-0 rounded-lg px-2 sm:px-2.5 flex items-center gap-2 transition-all relative group cursor-grab active:cursor-grabbing touch-manipulation border ${
           isActive
             ? 'bg-white/15 border-white/15 text-desktop-text shadow-inner'
             : isMinimized
               ? 'bg-white/[0.04] border-white/[0.06] text-desktop-muted hover:bg-white/10 hover:text-desktop-text'
               : 'bg-white/[0.08] border-white/10 text-desktop-text/90 hover:bg-white/12'
-        }`}
+        } ${isDragTarget ? 'ring-1 ring-desktop-highlight/70' : ''} ${draggedWindowId === win.id ? 'opacity-50' : ''}`}
       >
         <div className={`shrink-0 ${isMinimized ? 'opacity-70' : ''}`}>
           <AppIcon
@@ -150,15 +172,14 @@ export function Taskbar() {
 
       <div className="w-px h-6 sm:h-7 bg-white/10 mx-0.5 sm:mx-1 shrink-0" />
 
-      {/* Pinned apps + All open/minimized windows (Windows-style taskbar) */}
+      {/* Pinned apps always stay on the left; all open/minimized windows sit to their right */}
       <div className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto overflow-y-hidden py-1 scrollbar-thin">
         {pinnedList.map((appId) => {
           const app = getApp(appId);
           const title = getAppTitle(appId);
           const openWindows = windowList.filter((w) => w.appId === appId);
-          if (openWindows.length > 0) {
-            return openWindows.map((win) => renderWindowButton(win));
-          }
+          const hasOpen = openWindows.length > 0;
+          const isActivePinned = openWindows.some((w) => w.id === activeWindowId && !w.isMinimized);
           const isMiniApp = app?.source === 'miniapp';
           const miniAppIconUrl = isMiniApp
             ? `${API_BASE}/apps/sandbox/${encodeURIComponent(getUserId())}/apps/${appId}/icon.png`
@@ -167,25 +188,46 @@ export function Taskbar() {
           return (
             <button
               key={String(appId)}
-              className="min-w-[40px] min-h-[40px] w-10 h-10 shrink-0 rounded-lg flex items-center justify-center transition-all relative group overflow-hidden touch-manipulation hover:bg-white/8"
+              data-taskbar-pinned-id={String(appId)}
+              className={`min-w-[40px] min-h-[40px] w-10 h-10 shrink-0 rounded-lg flex items-center justify-center transition-all relative group overflow-hidden touch-manipulation ${
+                isActivePinned ? 'bg-white/12' : 'hover:bg-white/8'
+              }`}
               title={title}
-              onClick={() => openApp(appId)}
+              onClick={() => {
+                if (openWindows.length === 1) {
+                  const only = openWindows[0]!;
+                  if (only.id === activeWindowId && !only.isMinimized) {
+                    minimizeWindow(only.id);
+                  } else {
+                    focusWindow(only.id);
+                  }
+                } else {
+                  openApp(appId);
+                }
+              }}
             >
               <AppIcon
                 appId={String(appId)}
                 iconName={app?.icon}
                 size="sm"
                 imageUrl={isMiniApp ? miniAppIconUrl : undefined}
-                className="opacity-90 group-hover:opacity-100"
+                className={hasOpen ? 'opacity-100' : 'opacity-85 group-hover:opacity-100'}
               />
+              {hasOpen && (
+                <span
+                  className={`absolute bottom-0.5 left-1/2 -translate-x-1/2 rounded-full transition-all ${
+                    isActivePinned ? 'w-3.5 h-[2.5px] bg-desktop-highlight' : 'w-1.5 h-[2.5px] bg-desktop-muted/80'
+                  }`}
+                />
+              )}
             </button>
           );
         })}
 
-        {unpinnedWindows.length > 0 && (
+        {windowList.length > 0 && (
           <>
-            <div className="w-px h-6 bg-white/10 mx-1 shrink-0" />
-            {unpinnedWindows.map((win) => renderWindowButton(win))}
+            <div data-taskbar-divider="true" className="w-px h-6 bg-white/10 mx-1 shrink-0" />
+            {windowList.map((win) => renderWindowButton(win))}
           </>
         )}
       </div>

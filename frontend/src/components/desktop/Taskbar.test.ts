@@ -41,6 +41,7 @@ vi.mock('@/store/desktopStore', () => ({
     focusWindow: vi.fn(),
     minimizeWindow: vi.fn(),
     closeWindow: vi.fn(),
+    reorderWindow: vi.fn(),
   }),
 }));
 
@@ -55,9 +56,23 @@ vi.mock('@/store/connectionStore', () => ({
   useConnectionStore: () => ({ connected: true }),
 }));
 
-it('pins IMApp and keeps minimized unpinned windows visible in the taskbar like Windows', () => {
+it('keeps pinned icons fixed on the left and places all open/minimized windows to their right', () => {
   const html = renderToStaticMarkup(createElement(Taskbar));
   expect(html).toContain('好友');
   expect(html).toContain('X-Bot 对话');
   expect(html).toContain('已最小化，点击还原');
+
+  const imPinnedIdx = html.indexOf('data-taskbar-pinned-id="im"');
+  const filePinnedIdx = html.indexOf('data-taskbar-pinned-id="file-manager"');
+  const chatPinnedIdx = html.indexOf('data-taskbar-pinned-id="chat"');
+  const dividerIdx = html.indexOf('data-taskbar-divider="true"');
+  const imWinIdx = html.indexOf('data-taskbar-window-id="w-im"');
+  const botWinIdx = html.indexOf('data-taskbar-window-id="w-bot-chat"');
+
+  expect(imPinnedIdx).toBeGreaterThan(-1);
+  expect(filePinnedIdx).toBeGreaterThan(imPinnedIdx);
+  expect(chatPinnedIdx).toBeGreaterThan(filePinnedIdx);
+  expect(dividerIdx).toBeGreaterThan(chatPinnedIdx);
+  expect(imWinIdx).toBeGreaterThan(dividerIdx);
+  expect(botWinIdx).toBeGreaterThan(dividerIdx);
 });

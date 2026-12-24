@@ -14,7 +14,6 @@ import { api } from '@/utils/api';
 import { Taskbar } from './Taskbar';
 import { WindowManager } from './WindowManager';
 import { DesktopIcons } from './DesktopIcons';
-import { DesktopFilesLayer } from './DesktopFilesLayer';
 import { NotificationCenter } from './NotificationCenter';
 import { collectDroppedFiles, isExternalFileDrag, uploadDroppedFiles } from '@/utils/dropUpload';
 import { Upload } from 'lucide-react';
@@ -264,7 +263,6 @@ export function Desktop() {
         }}
       >
         <DesktopIcons />
-        <DesktopFilesLayer />
         <WindowManager />
         <NotificationCenter />
 

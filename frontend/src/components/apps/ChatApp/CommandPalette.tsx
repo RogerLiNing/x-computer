@@ -12,6 +12,8 @@ export interface Command {
   action?: () => void;
   /** Optional grouping for visual sections in the palette (e.g. built-in commands vs. skills) */
   group?: 'command' | 'skill';
+  /** Original skill metadata when group === 'skill' */
+  skill?: { id: string; name: string; dirName: string; description: string };
 }
 
 interface CommandPaletteProps {
@@ -44,7 +46,9 @@ export function CommandPalette({ query, visible, position, commands, onSelect, o
     ? commands.filter(
         (c) =>
           c.name.toLowerCase().includes(query.toLowerCase()) ||
-          c.description.toLowerCase().includes(query.toLowerCase()),
+          c.description.toLowerCase().includes(query.toLowerCase()) ||
+          (c.skill?.name?.toLowerCase().includes(query.toLowerCase()) ?? false) ||
+          (c.skill?.dirName?.toLowerCase().includes(query.toLowerCase()) ?? false),
       )
     : commands;
 
@@ -83,25 +87,37 @@ export function CommandPalette({ query, visible, position, commands, onSelect, o
   useEffect(() => {
     if (!visible) return;
     const handler = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         keyboardNavRef.current = true;
-        setSelectedIndex((i) => Math.min(i + 1, filtered.length - 1));
+        setSelectedIndex((i) => Math.min(i + 1, Math.max(0, filtered.length - 1)));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         keyboardNavRef.current = true;
         setSelectedIndex((i) => Math.max(i - 1, 0));
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        if (filtered[selectedIndex]) onSelect(filtered[selectedIndex]);
+      } else if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
+        if (filtered.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          const chosen = filtered[selectedIndex] ?? filtered[0];
+          if (chosen) onSelectRef.current(chosen);
+        }
       } else if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handler, true);
     return () => window.removeEventListener('keydown', handler, true);
-  }, [visible, filtered, selectedIndex, onSelect, onClose]);
+  }, [visible, filtered, selectedIndex]);
 
   if (!visible || filtered.length === 0) return null;
 
@@ -131,19 +147,33 @@ export function CommandPalette({ query, visible, position, commands, onSelect, o
           type="button"
           data-command-index={i}
           className={`w-full text-left px-3 py-2 flex items-start gap-2.5 transition-colors ${
-            i === selectedIndex ? 'bg-white/10' : 'hover:bg-white/5'
+            i === selectedIndex ? 'bg-amber-500/15' : 'hover:bg-white/5'
           }`}
-          onClick={() => onSelect(cmd)}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onSelect(cmd);
+          }}
           onMouseEnter={() => setSelectedIndex(i)}
         >
-          <span className="shrink-0 mt-0.5 text-amber-400/80">{cmd.icon}</span>
+          <span className="shrink-0 mt-0.5 text-amber-400/90">{cmd.icon}</span>
           <span className="flex-1 min-w-0">
-            <div className="text-xs text-gray-200 font-medium leading-tight">{cmd.name}</div>
-            <div className="text-[10px] text-gray-400 mt-0.5 leading-tight">{cmd.description}</div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-gray-100 font-medium leading-tight truncate">{cmd.name}</span>
+              {cmd.group === 'skill' && (
+                <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-1.5 py-0.2 text-[9px] text-amber-200 shrink-0">
+                  技能
+                </span>
+              )}
+            </div>
+            <div className="text-[10px] text-gray-400 mt-0.5 leading-tight line-clamp-2">{cmd.description}</div>
           </span>
         </button>
         );
       })}
+      <div className="px-3 py-1.5 border-t border-white/10 text-[9.5px] text-gray-500 flex items-center justify-between select-none">
+        <span>↑↓ 选择 · Enter / Tab 引用</span>
+        <span>Esc 关闭</span>
+      </div>
     </div>
   );
 }

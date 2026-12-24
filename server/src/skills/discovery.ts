@@ -357,10 +357,61 @@ export function getModelVisibleSkills(userId?: string): DiscoveredSkill[] {
   return getDiscoveredSkills(userId).filter((skill) => !skill.disableModelInvocation);
 }
 
-/** Parses a user command of the form `/skill:name rest of the request`. */
+/**
+ * Parses a leading explicit `/skill:name rest` command.
+ * Allows letters, digits, hyphens, underscores, dots, and nested `dir/name` while rejecting `..`.
+ */
 export function parseSkillCommand(message: string): { name: string; args: string } | undefined {
-  const match = /^\/skill:([a-z0-9][a-z0-9-]{0,63})(?:\s+([\s\S]*))?$/i.exec(message.trim());
-  return match ? { name: match[1], args: (match[2] ?? '').trim() } : undefined;
+  const trimmed = message.trim();
+  const match = /^\/skill:([a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*){0,2})(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  if (!match) return undefined;
+  const name = match[1]!;
+  if (name.includes('..')) return undefined;
+  return { name, args: (match[2] ?? '').trim() };
+}
+
+/**
+ * Parses one or more leading `/skill:name` tokens (e.g. `/skill:a /skill:b 请求内容`).
+ * Also extracts a leading bare `/name rest` candidate so `expandSkillCommand` can match it
+ * when `name` actually corresponds to an installed skill.
+ */
+export function parseLeadingSkillInvocation(message: string): {
+  explicit: boolean;
+  names: string[];
+  args: string;
+} | undefined {
+  const trimmed = message.trim();
+  if (!trimmed.startsWith('/')) return undefined;
+
+  // 1) One or more explicit `/skill:<name>` prefixes
+  const explicitNames: string[] = [];
+  let rest = trimmed;
+  while (true) {
+    const m = /^\/skill:([a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*){0,2})(?:\s+|$)/i.exec(rest);
+    if (!m) break;
+    const name = m[1]!;
+    if (name.includes('..')) return undefined;
+    explicitNames.push(name);
+    rest = rest.slice(m[0].length);
+  }
+  if (explicitNames.length > 0) {
+    return {
+      explicit: true,
+      names: Array.from(new Set(explicitNames)),
+      args: rest.trim(),
+    };
+  }
+
+  // 2) Bare `/<name> rest` candidate (caller verifies it matches an existing skill)
+  const bare = /^\/([a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*){0,2})(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  if (!bare) return undefined;
+  const candidate = bare[1]!;
+  if (candidate.includes('..')) return undefined;
+  return {
+    explicit: false,
+    names: [candidate],
+    args: (bare[2] ?? '').trim(),
+  };
 }
 
 /** 目录名安全校验：仅允许字母数字、短横线、下划线，禁止路径穿越 */
@@ -473,30 +524,40 @@ export async function enrichSkillsWithLLMExtraction(
 
 function findSkillInRoot(
   root: string,
-  skillName: string
+  skillName: string,
+  depth = 0,
+  prefix = '',
 ): { name: string; description: string; content: string; dirName: string } | null {
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) return null;
   const nameTrimmed = skillName.trim();
   const nameLower = nameTrimmed.toLowerCase();
-  const dirs = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory());
+  const dirs = fs
+    .readdirSync(root, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name !== 'node_modules' && !d.name.startsWith('.'));
   for (const dir of dirs) {
-    const skillPath = path.join(root, dir.name, 'SKILL.md');
-    if (!fs.existsSync(skillPath)) continue;
-    try {
-      const raw = fs.readFileSync(skillPath, 'utf-8');
-      const parsed = parseSkillMarkdown(raw);
-      const matchByName = parsed.name && (parsed.name === nameTrimmed || parsed.name.toLowerCase() === nameLower);
-      const matchByDir = dir.name.toLowerCase() === nameLower;
-      if (matchByName || matchByDir) {
-        return {
-          name: parsed.name ?? dir.name,
-          description: parsed.description ?? '',
-          content: parsed.content,
-          dirName: dir.name,
-        };
+    const dirPath = path.join(root, dir.name);
+    const relDirName = prefix ? `${prefix}/${dir.name}` : dir.name;
+    const skillPath = path.join(dirPath, 'SKILL.md');
+    if (fs.existsSync(skillPath)) {
+      try {
+        const raw = fs.readFileSync(skillPath, 'utf-8');
+        const parsed = parseSkillMarkdown(raw);
+        const matchByName = parsed.name && (parsed.name === nameTrimmed || parsed.name.toLowerCase() === nameLower);
+        const matchByDir = dir.name.toLowerCase() === nameLower || relDirName.toLowerCase() === nameLower;
+        if (matchByName || matchByDir) {
+          return {
+            name: parsed.name ?? dir.name,
+            description: parsed.description ?? '',
+            content: parsed.content,
+            dirName: relDirName,
+          };
+        }
+      } catch {
+        // skip
       }
-    } catch {
-      // skip
+    } else if (depth < MAX_SKILL_SCAN_DEPTH) {
+      const nested = findSkillInRoot(dirPath, skillName, depth + 1, relDirName);
+      if (nested) return nested;
     }
   }
   return null;

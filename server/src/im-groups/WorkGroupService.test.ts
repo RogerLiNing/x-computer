@@ -418,7 +418,30 @@ it('selects a project by model choice, retains context and refuses ambiguous or 
   expect(post).not.toHaveBeenCalled();
   expect(JSON.parse(model.mock.calls[1][0].userPrompt).projects[1].recent).toBe(true);
   await receive('说的是建筑');
-  expect(post).toHaveBeenCalledWith('u','0',expect.stringContaining('再设计一个'),{awaitSettlement:true});
+  expect(post).toHaveBeenCalledWith('u','0',expect.stringContaining('再设计一个'),expect.objectContaining({awaitSettlement:true,skipNotify:true}));
+});
+
+it('uses the full tool-capable runAgent in answerQQQuestion so the supervisor acts instead of making excuses', async () => {
+  const { db } = createFakeDb();
+  const runAgent = vi.fn(async () => ({
+    content: '已读取仓库源码，HAR 捕获在 capture.py，请求解析在 parser.py。',
+    toolCalls: [{ id: 'tc1', toolName: 'http.request', status: 'completed' as const, duration: 120 }],
+  }));
+  const service = new WorkGroupService({
+    db,
+    broadcast: vi.fn(),
+    runAgent,
+    llmCall: vi.fn(async () => 'fallback'),
+  });
+  const group = await service.createGroup('u', { goal: 'GitHub 日报', awaitSettlement: true });
+  runAgent.mockClear();
+  const reply = await service.answerQQQuestion('u', group.id, '帮我读一下第 17 个仓库的源码实现');
+  expect(runAgent).toHaveBeenCalledTimes(1);
+  expect(runAgent).toHaveBeenCalledWith(expect.objectContaining({
+    systemPrompt: expect.stringContaining('supervisor.equip_bot'),
+  }));
+  expect(reply).toContain('HAR 捕获');
+  expect(reply).toContain('parser.py');
 });
 
 it('keeps QQ brief references stable and rejects changed decisions and invisible rows', async () => {
@@ -594,5 +617,33 @@ describe('supervisor public search', () => {
     expect(llmCall.mock.calls[2][0].userPrompt).toContain('可核对的摘要');
     expect(group.plan[0].toolCalls?.find(c=>c.toolName==='web.search')?.status).toBe('completed');
     expect(group.messages.at(-1)?.content).toContain('https://news.example/story');
+  });
+
+  it('executes group bot steps with runAgent and botId when available', async () => {
+    const runAgent = vi.fn().mockResolvedValue({
+      content: '已使用工具查到完整仓库源码结构。',
+      toolCalls: [
+        { id: 'tc-1', toolName: 'http.request', output: { status: 200 }, duration: 120, status: 'completed' as const },
+      ],
+    });
+    const llmCall = vi.fn()
+      .mockResolvedValueOnce('{"steps":[{"botId":"virtual-builder","task":"分析仓库源码结构"}]}')
+      .mockResolvedValueOnce('已完成仓库源码分析。')
+      .mockResolvedValueOnce('{"verdict":"pass","note":"结果完整"}');
+    const service = new WorkGroupService({
+      db: createFakeDb().db,
+      broadcast: vi.fn(),
+      llmCall,
+      runAgent,
+    });
+    const group = await service.createGroup('u', { goal: '分析某开源仓库源码', awaitSettlement: true });
+    expect(runAgent).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'u',
+      botId: 'virtual-builder',
+      question: '分析仓库源码结构',
+    }));
+    expect(group.plan[0].status).toBe('done');
+    expect(group.plan[0].toolCalls?.some((c) => c.toolName === 'http.request')).toBe(true);
+    expect(group.status).toBe('completed');
   });
 });

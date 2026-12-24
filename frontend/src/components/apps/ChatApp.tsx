@@ -37,7 +37,7 @@ import { ChatRunPanel } from './ChatApp/ChatRunPanel';
 import { QuickActions } from './ChatApp/components/QuickActions';
 import type { Message } from './ChatApp/Message';
 import { DEFAULT_MAX_CHAT_ROUNDS, type AgentOption } from './ChatApp/chatConstants';
-import { ToolCallBlock, MarkdownContent, MarkdownWithThink, MultiRenderer, type ToolCallRecord } from '@/components/shared';
+import { ToolCallBlock, MarkdownContent, MarkdownWithThink, MultiRenderer, UserMessageContent, formatMessageWithSkills, type SkillMetaLite, type ToolCallRecord } from '@/components/shared';
 
 interface Props {
   windowId: string;
@@ -357,9 +357,10 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
   const [showArchived, setShowArchived] = useState(false);
   /** 已归档会话列表 */
   const [archivedSessions, setArchivedSessions] = useState<Array<{ id: string; title: string; createdAt: string; updatedAt: string; tags: string[]; isPinned: boolean; isArchived: boolean }>>([]);
-  /** 命令面板 */
+  /** 命令面板与已选技能引用 */
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState('');
+  const [selectedSkills, setSelectedSkills] = useState<SkillMetaLite[]>([]);
   const [availableSkills, setAvailableSkills] = useState<
     Array<{ id: string; name: string; description: string; dirName: string; requiresApiKey?: boolean }>
   >([]);
@@ -951,10 +952,10 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     e.target.style.height = 'auto';
     e.target.style.height = Math.min(e.target.scrollHeight, 120) + 'px';
 
-    // Detect "/" at start or after space to open command palette
-    const slashMatch = value.match(/(?:^|\s)\/(\w*)$/);
+    // Detect "/" at start or after space to open command palette (supports letters, digits, hyphens, underscores, Chinese)
+    const slashMatch = value.match(/(?:^|\s)\/([^\s]*)$/);
     if (slashMatch) {
-      setCommandQuery(slashMatch[1]);
+      setCommandQuery(slashMatch[1] ?? '');
       // Prefer opening above the input so the palette remains inside the desktop viewport.
       const rect = inputRef.current?.getBoundingClientRect();
       if (rect) {
@@ -1033,9 +1034,27 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
   };
 
   /** Handle command palette selection */
-  const handleCommandSelect = (command: { id?: string; insertText?: string; action?: () => void }) => {
-    setInput((prev) => prev.replace(/\/\w*$/, command.insertText ?? ''));
+  const handleCommandSelect = (command: {
+    id?: string;
+    insertText?: string;
+    action?: () => void;
+    group?: 'command' | 'skill';
+    skill?: { id: string; name: string; dirName: string; description: string };
+  }) => {
     setCommandPaletteOpen(false);
+    setCommandQuery('');
+    if (command.group === 'skill' && command.skill) {
+      const picked = command.skill;
+      setInput((prev) => prev.replace(/(^|\s)\/[^\s]*$/, '$1'));
+      setSelectedSkills((prev) =>
+        prev.some((s) => s.id === picked.id || (s.dirName && s.dirName === picked.dirName))
+          ? prev
+          : [...prev, picked],
+      );
+      setTimeout(() => inputRef.current?.focus(), 0);
+      return;
+    }
+    setInput((prev) => prev.replace(/(^|\s)\/[^\s]*$/, (_, sp: string) => `${sp}${command.insertText ?? ''}`));
     if (command.action) {
       command.action();
     }
@@ -1068,7 +1087,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     onPromptTemplate: () => { setTemplatePickerOpen(true); },
   });
 
-  /** 把已发现的 Skill 转成面板项：选中后把末尾 /query 替换为 /<dirName> + 空格，便于继续输入参数 */
+  /** 把已发现的 Skill 转成面板项：选中后挂载为输入框技能徽章（发送时以 /skill:<dirName> 规范传递给后端） */
   const skillCommands: Array<{
     id: string;
     name: string;
@@ -1076,13 +1095,15 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     icon: React.ReactNode;
     insertText: string;
     group: 'skill';
+    skill: { id: string; name: string; dirName: string; description: string };
   }> = availableSkills.map((s) => ({
     id: `skill:${s.dirName || s.id}`,
-    name: `/${s.dirName || s.id}`,
-    description: s.description || s.name,
+    name: `/${s.name || s.dirName || s.id}`,
+    description: s.description || s.dirName || s.name,
     icon: <Wand2 size={13} />,
-    insertText: `/${s.dirName || s.id} `,
+    insertText: `/skill:${s.dirName || s.id} `,
     group: 'skill',
+    skill: { id: s.id, name: s.name, dirName: s.dirName || s.id, description: s.description },
   }));
 
   const allCommands = [...defaultCommands, ...skillCommands];
@@ -1127,10 +1148,12 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
 
   const sendMessage = useCallback(async (overrideText?: string) => {
     const text = (overrideText ?? input.trim()).trim();
+    const activeSkills = !overrideText ? selectedSkills : [];
+    const hasSkills = activeSkills.length > 0;
     const hasText = text.length > 0;
     const hasImages = !overrideText && attachedImages.length > 0;
     const hasFiles = !overrideText && attachedFiles.length > 0;
-    if ((!hasText && !hasImages && !hasFiles) || isLoading || isSessionLoading || chatRun.isRunning || chatRun.restoring) return;
+    if ((!hasText && !hasSkills && !hasImages && !hasFiles) || isLoading || isSessionLoading || chatRun.isRunning || chatRun.restoring) return;
     const sendEpoch = ++sendEpochRef.current;
     activeRunIdRef.current = null;
     setIsLoading(true);
@@ -1141,7 +1164,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     if (hasImages) parts.push('图片');
     if (hasFiles) parts.push('文件');
     const attachHint = parts.length ? `（附带了${parts.join('和')}，请根据内容处理）` : '';
-    const displayContent = text || attachHint;
+    const displayContent = (hasSkills ? formatMessageWithSkills(activeSkills, text) : text) || attachHint;
 
     /** 先上传附件，拿到路径后再展示消息（确保对话中能看到附件） */
     let referenceImagePaths: string[] = [];
@@ -1181,6 +1204,8 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     setMessages((prev) => [...prev, userMsg]);
     if (!overrideText) {
       setInput('');
+      setSelectedSkills([]);
+      setCommandPaletteOpen(false);
       setInputHistoryIndex(null);
       inputHistoryDraftRef.current = '';
       setAttachedImages([]);
@@ -1316,12 +1341,16 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
         return;
       }
 
-      const classification = await api.classifyWritingIntent({
-        userMessage: text,
-        hasOpenAiDocument,
-        providerId,
-        modelId: sel?.modelId ?? '__custom__',
-      },{signal});
+      // 显式引用技能时直接走主 Agent 流（确保后端 expandSkillCommand 加载 SKILL.md 并执行工具），避免意图分类误截胡
+      const explicitSkillInvocation = hasSkills || /^\/skill:/i.test(displayContent);
+      const classification = explicitSkillInvocation
+        ? { intent: 'normal_chat' as const }
+        : await api.classifyWritingIntent({
+            userMessage: text,
+            hasOpenAiDocument,
+            providerId,
+            modelId: sel?.modelId ?? '__custom__',
+          },{signal});
       if(signal.aborted){setIsLoading(false);return;}
       // “保存到具体文件”必须走主 Agent 的 file.write 工具并真正落盘；
       // 旧编辑器助手只把内容写入临时编辑器状态，且在核心模式下不会挂载。
@@ -1752,7 +1781,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
         setIsLoading(false);
       }
     }
-  }, [messages, input, attachedImages, attachedFiles, isLoading, isSessionLoading, addNotification, ensureSessionId, refreshSessions, selectedAgentId, uploadAttachedImagesToSandbox, uploadAttachedFilesToSandbox, formatChatError, chatRun.isRunning, chatRun.restoring, chatRun.track, chatRun.accept, chatRun.refresh]);
+  }, [messages, input, selectedSkills, attachedImages, attachedFiles, isLoading, isSessionLoading, addNotification, ensureSessionId, refreshSessions, selectedAgentId, uploadAttachedImagesToSandbox, uploadAttachedFilesToSandbox, formatChatError, chatRun.isRunning, chatRun.restoring, chatRun.track, chatRun.accept, chatRun.refresh]);
 
   // 桌面端打开对话时直接把光标放进输入框；触屏设备不自动弹出键盘。
   useEffect(() => {
@@ -2762,7 +2791,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
                       </div>
                     </div>
                   ) : (
-                    <span className="whitespace-pre-wrap">{msg.content}</span>
+                    <UserMessageContent content={msg.content} skills={availableSkills} />
                   )}
                   {msg.quotaError && (
                     <div className="mt-2">
@@ -3442,13 +3471,54 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
           {(draftSaveFailed || isLoading || chatRun.isRunning) && (
             <p className="text-xs text-gray-400" aria-live="polite">{draftSaveFailed ? '草稿没能存好，关页面前请先复制这段话。' : '我还在做。你可以先写下一句话，等做好后再发送。'}</p>
           )}
-          {/* 输入行 */}
-          <div className="order-first flex items-end gap-1 sm:gap-2">
+          {/* 输入行 + 已选技能徽章 */}
+          <div className="order-first flex flex-col gap-1.5">
+            {selectedSkills.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 px-1 pt-0.5">
+                {selectedSkills.map((sk) => (
+                  <span
+                    key={sk.dirName || sk.id}
+                    title={sk.description ? `${sk.name}：${sk.description}` : sk.name}
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-200"
+                  >
+                    <Wand2 size={11} className="text-amber-300 shrink-0" />
+                    <span>技能</span>
+                    <span className="opacity-50">·</span>
+                    <span className="max-w-[160px] truncate">{sk.name || sk.dirName || sk.id}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedSkills((prev) =>
+                          prev.filter((item) => (item.dirName || item.id) !== (sk.dirName || sk.id)),
+                        )
+                      }
+                      className="ml-0.5 rounded-full p-0.5 hover:bg-amber-400/20 text-amber-300 hover:text-amber-100"
+                      title="移除技能"
+                    >
+                      <X size={10} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          <div className="flex items-end gap-1 sm:gap-2">
             <textarea
               ref={inputRef}
               value={input}
               onChange={handleInputChange}
               onKeyDown={(e) => {
+                // 命令/技能候选菜单打开时，拦截方向键/回车/Tab/Esc，绝不直接发送消息
+                if (commandPaletteOpen) {
+                  if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key)) {
+                    e.preventDefault();
+                    return;
+                  }
+                }
+                if (e.key === 'Backspace' && input === '' && selectedSkills.length > 0) {
+                  e.preventDefault();
+                  setSelectedSkills((prev) => prev.slice(0, -1));
+                  return;
+                }
                 const selectionStart = e.currentTarget.selectionStart;
                 const selectionEnd = e.currentTarget.selectionEnd;
                 const hasSelection = selectionStart !== selectionEnd;
@@ -3473,10 +3543,16 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
                   sendMessage();
                 }
               }}
-              placeholder={isSessionLoading ? '正在同步对话记录…' : '在这里输入，告诉我你想做什么…'}
+              placeholder={
+                isSessionLoading
+                  ? '正在同步对话记录…'
+                  : selectedSkills.length > 0
+                    ? '输入你的具体要求，将结合上方已选技能执行…'
+                    : '在这里输入，输入 / 引用技能，告诉我你想做什么…'
+              }
               disabled={isSessionLoading || (isLoading && !currentSessionId)}
               aria-label="告诉我，你想做什么？"
-              title="输入后按回车发送；Shift+Enter换行"
+              title="输入后按回车发送；Shift+Enter换行；输入 / 引用技能"
               className="composer-input flex-1 bg-transparent outline-none text-sm text-gray-100 resize-none max-h-[160px] min-h-[44px] py-2.5 px-1 placeholder:text-gray-400 leading-relaxed caret-amber-400"
               rows={1}
             />
@@ -3491,16 +3567,17 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
             ) : (
               <button
                 className={`p-2 sm:p-1.5 rounded-lg transition-all shrink-0 touch-manipulation min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 flex items-center justify-center ${
-                  input.trim() || attachedImages.length || attachedFiles.length
+                  input.trim() || selectedSkills.length || attachedImages.length || attachedFiles.length
                     ? 'bg-[#C8A96E] hover:bg-[#C8A96E]/80 text-white scale-100'
                     : 'bg-white/5 text-gray-400 scale-95'
                 }`}
                 onClick={() => sendMessage()}
-                disabled={chatRun.isRunning || chatRun.restoring || isSessionLoading || (!input.trim() && !attachedImages.length && !attachedFiles.length)}
+                disabled={chatRun.isRunning || chatRun.restoring || isSessionLoading || (!input.trim() && !selectedSkills.length && !attachedImages.length && !attachedFiles.length)}
               >
                 <Send size={14} className="sm:size-[13px]" /><span className="ml-1">发送</span>
               </button>
             )}
+          </div>
           </div>
         </div>
 

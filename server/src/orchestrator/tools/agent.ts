@@ -134,7 +134,15 @@ export const createAgentDef: ToolDefinition = {
   parameters: [
     { name: 'name', type: 'string', description: '智能体名称', required: true },
     { name: 'system_prompt', type: 'string', description: '该智能体的系统提示词（角色、能力、约束）', required: true },
-    { name: 'tool_names', type: 'array', description: '该智能体可调用的工具名列表，如 ["file.read","file.write"]；空则用全部', required: false },
+    { name: 'tool_names', type: 'array', description: '该智能体可调用的工具名列表，如 ["file.read","file.write"]；空则用全部或按插件/默认极简集解析', required: false },
+    { name: 'skill_ids', type: 'array', description: '可选：绑定的技能 ID/目录名列表（为空则继承全部可见技能）', required: false },
+    { name: 'plugin_ids', type: 'array', description: '可选：绑定的能力插件组列表（如 web, file, shell, memory, email, scheduler, nodes）', required: false },
+    { name: 'mcp_server_ids', type: 'array', description: '可选：绑定的 MCP 服务器 ID 列表', required: false },
+    { name: 'avatar', type: 'string', description: '可选：头像 Emoji', required: false },
+    { name: 'signature', type: 'string', description: '可选：一句简短个性签名', required: false },
+    { name: 'greeting', type: 'string', description: '可选：首次对话开场白', required: false },
+    { name: 'proactive_enabled', type: 'boolean', description: '可选：是否允许该 Bot 主动跟进', required: false },
+    { name: 'memory_enabled', type: 'boolean', description: '可选：是否启用独立记忆（默认 true）', required: false },
     { name: 'role', type: 'string', description: '角色标签（如写手、审核、数据分析师），便于组队与派活', required: false },
     { name: 'goal_template', type: 'string', description: '目标描述模板或说明（派发时可作为 goal 填入）', required: false },
     { name: 'output_description', type: 'string', description: '期望输出内容说明', required: false },
@@ -197,6 +205,14 @@ export const updateAgentDef: ToolDefinition = {
     { name: 'name', type: 'string', description: '新名称', required: false },
     { name: 'system_prompt', type: 'string', description: '新系统提示词', required: false },
     { name: 'tool_names', type: 'array', description: '新工具名列表', required: false },
+    { name: 'skill_ids', type: 'array', description: '新绑定的技能 ID 列表', required: false },
+    { name: 'plugin_ids', type: 'array', description: '新绑定的能力插件组列表', required: false },
+    { name: 'mcp_server_ids', type: 'array', description: '新绑定的 MCP 服务器 ID 列表', required: false },
+    { name: 'avatar', type: 'string', description: '新头像 Emoji', required: false },
+    { name: 'signature', type: 'string', description: '新个性签名', required: false },
+    { name: 'greeting', type: 'string', description: '新开场白', required: false },
+    { name: 'proactive_enabled', type: 'boolean', description: '是否允许主动跟进', required: false },
+    { name: 'memory_enabled', type: 'boolean', description: '是否启用独立记忆', required: false },
     { name: 'role', type: 'string', description: '角色标签（如写手、审核、数据分析师）', required: false },
     { name: 'goal_template', type: 'string', description: '新目标模板', required: false },
     { name: 'output_description', type: 'string', description: '新输出说明', required: false },
@@ -389,7 +405,17 @@ export function createAgentHandlers(ctx: {
     const systemPrompt = String(input.system_prompt ?? '').trim();
     if (!name || !systemPrompt) return { ok: false, error: 'name 与 system_prompt 必填' };
     const rawTools = input.tool_names;
-    const toolNames = Array.isArray(rawTools) ? rawTools.map((t: any) => String(t).trim()).filter(Boolean) : [];
+    const toStrArr = (v: unknown) =>
+      Array.isArray(v) ? Array.from(new Set(v.map((t: any) => String(t).trim()).filter(Boolean))) : undefined;
+    const toolNames = toStrArr(rawTools) ?? [];
+    const skillIds = toStrArr(input.skill_ids);
+    const pluginIds = toStrArr(input.plugin_ids);
+    const mcpServerIds = toStrArr(input.mcp_server_ids);
+    const avatar = input.avatar != null ? String(input.avatar).trim() || undefined : undefined;
+    const signature = input.signature != null ? String(input.signature).trim() || undefined : undefined;
+    const greeting = input.greeting != null ? String(input.greeting).trim() || undefined : undefined;
+    const proactiveEnabled = typeof input.proactive_enabled === 'boolean' ? input.proactive_enabled : undefined;
+    const memoryEnabled = typeof input.memory_enabled === 'boolean' ? input.memory_enabled : undefined;
     const role = input.role != null ? String(input.role).trim() : undefined;
     const goalTemplate = input.goal_template != null ? String(input.goal_template).trim() : undefined;
     const outputDescription = input.output_description != null ? String(input.output_description).trim() : undefined;
@@ -401,6 +427,14 @@ export function createAgentHandlers(ctx: {
     const now = Date.now();
     const agent: AgentDefinition = {
       id, name, systemPrompt, toolNames,
+      ...(skillIds ? { skillIds } : {}),
+      ...(pluginIds ? { pluginIds } : {}),
+      ...(mcpServerIds ? { mcpServerIds } : {}),
+      ...(avatar ? { avatar } : {}),
+      ...(signature ? { signature } : {}),
+      ...(greeting ? { greeting } : {}),
+      ...(proactiveEnabled !== undefined ? { proactiveEnabled } : {}),
+      ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
       role: role || undefined,
       goalTemplate: goalTemplate || undefined,
       outputDescription: outputDescription || undefined,
@@ -438,10 +472,20 @@ export function createAgentHandlers(ctx: {
     if (idx < 0) return { ok: false, error: '未找到该智能体' };
     const now = Date.now();
     const cur = list[idx]!;
+    const toStrArr = (v: unknown) =>
+      Array.isArray(v) ? Array.from(new Set(v.map((t: any) => String(t).trim()).filter(Boolean))) : undefined;
     if (input.name != null) cur.name = String(input.name).trim() || cur.name;
     if (input.system_prompt != null) cur.systemPrompt = String(input.system_prompt).trim() || cur.systemPrompt;
     if (input.tool_names !== undefined)
-      cur.toolNames = Array.isArray(input.tool_names) ? input.tool_names.map((t: any) => String(t).trim()).filter(Boolean) : cur.toolNames;
+      cur.toolNames = toStrArr(input.tool_names) ?? cur.toolNames;
+    if (input.skill_ids !== undefined) cur.skillIds = toStrArr(input.skill_ids) ?? [];
+    if (input.plugin_ids !== undefined) cur.pluginIds = toStrArr(input.plugin_ids) ?? [];
+    if (input.mcp_server_ids !== undefined) cur.mcpServerIds = toStrArr(input.mcp_server_ids) ?? [];
+    if (input.avatar !== undefined) cur.avatar = String(input.avatar).trim() || undefined;
+    if (input.signature !== undefined) cur.signature = String(input.signature).trim() || undefined;
+    if (input.greeting !== undefined) cur.greeting = String(input.greeting).trim() || undefined;
+    if (typeof input.proactive_enabled === 'boolean') cur.proactiveEnabled = input.proactive_enabled;
+    if (typeof input.memory_enabled === 'boolean') cur.memoryEnabled = input.memory_enabled;
     if (input.role != null) cur.role = String(input.role).trim() || undefined;
     if (input.goal_template != null) cur.goalTemplate = String(input.goal_template).trim() || undefined;
     if (input.output_description != null) cur.outputDescription = String(input.output_description).trim() || undefined;

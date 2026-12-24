@@ -135,7 +135,7 @@ interface ConfigStore {
 
   // Desktop icon grid layout (user can drag to rearrange)
   desktopIconPositions: Partial<Record<string, { col: number; row: number }>>;
-  setDesktopIconPosition: (appId: AppIdentifier, col: number, row: number) => void;
+  setDesktopIconPosition: (appId: AppIdentifier | string, col: number, row: number) => void;
   /** 从云端覆盖图标布局（启动时拉取后调用，不写回云端） */
   setDesktopIconPositionsFromCloud: (positions: Partial<Record<string, { col: number; row: number }>>) => void;
 

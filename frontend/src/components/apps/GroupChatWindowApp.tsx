@@ -79,10 +79,14 @@ export function GroupChatWindowApp({ metadata }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [showSidebar, setShowSidebar] = useState(true);
   const endRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
 
   const scrollToBottom = useCallback(() => {
     requestAnimationFrame(() => {
-      endRef.current?.scrollIntoView({ behavior: 'smooth' });
+      const el = messagesContainerRef.current;
+      if (el) {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      }
     });
   }, []);
 
@@ -303,7 +307,7 @@ export function GroupChatWindowApp({ metadata }: Props) {
           )}
 
           {/* 消息流 */}
-          <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
+          <div ref={messagesContainerRef} className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-3">
             {group.messages.map((m) => {
               if (m.senderKind === 'system') {
                 return (

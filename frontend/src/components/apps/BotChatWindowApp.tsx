@@ -12,7 +12,8 @@ import {
 } from '@/store/imChatStore';
 import { ExecutionProgress } from '@/components/shared/ExecutionProgress';
 import { describeCall } from '@/components/shared/toolPresentation';
-import { MarkdownContent, MarkdownWithThink, ToolCallBlock } from '@/components/shared';
+import { MarkdownContent, MarkdownWithThink, ToolCallBlock, UserMessageContent, formatMessageWithSkills, type SkillMetaLite } from '@/components/shared';
+import { CommandPalette, type Command } from './ChatApp/CommandPalette';
 import { BotCapabilitiesDrawer } from './BotCapabilitiesDrawer';
 import { acknowledgeOpenedBot, clearBotFlashIfViewing, notifyIncomingBotMessage } from '@/utils/imBotAttention';
 import { applyBotToolEvent, botToolCalls, finishRunningToolSteps } from '@/utils/imToolSteps';
@@ -32,6 +33,7 @@ import {
   Send,
   Smile,
   Square,
+  Wand2,
   X,
 } from 'lucide-react';
 
@@ -164,18 +166,89 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
   const [qqConnected, setQqConnected] = useState(false);
   const [qqConnecting, setQqConnecting] = useState(false);
 
-  // 待发送的媒体与文件附件
+  // 待发送的媒体、文件与引用技能
   const [pendingImages, setPendingImages] = useState<Array<{ file: File; previewUrl: string }>>([]);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [availableSkills, setAvailableSkills] = useState<SkillMetaLite[]>([]);
+  const [selectedSkills, setSelectedSkills] = useState<SkillMetaLite[]>([]);
+  const [skillMenuOpen, setSkillMenuOpen] = useState(false);
+  const [skillQuery, setSkillQuery] = useState('');
+  const [skillMenuPos, setSkillMenuPos] = useState({ top: 0, left: 0 });
 
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listSkills()
+      .then((list) => {
+        if (!cancelled) setAvailableSkills(list ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setAvailableSkills([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const skillCommands: Command[] = availableSkills.map((s) => ({
+    id: `skill:${s.dirName || s.id}`,
+    name: `/${s.name || s.dirName || s.id}`,
+    description: s.description || s.dirName || s.name,
+    icon: <Wand2 size={13} />,
+    group: 'skill',
+    skill: { id: s.id, name: s.name, dirName: s.dirName || s.id, description: s.description ?? '' },
+  }));
+
+  const handleBotInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setInput(val);
+    if (channel === 'qq') {
+      setSkillMenuOpen(false);
+      return;
+    }
+    const m = val.match(/(?:^|\s)\/([^\s]*)$/);
+    if (m && availableSkills.length > 0) {
+      setSkillQuery(m[1] ?? '');
+      const rect = inputRef.current?.getBoundingClientRect();
+      if (rect) {
+        const h = 256;
+        const gap = 8;
+        const top = rect.top >= h + gap ? rect.top - h - 4 : Math.min(rect.bottom + 4, window.innerHeight - h - gap);
+        const left = Math.max(gap, Math.min(rect.left, window.innerWidth - 360 - gap));
+        setSkillMenuPos({ top: Math.max(gap, top), left });
+      }
+      setSkillMenuOpen(true);
+    } else {
+      setSkillMenuOpen(false);
+    }
+  };
+
+  const handleSkillPick = (cmd: Command) => {
+    setSkillMenuOpen(false);
+    setSkillQuery('');
+    if (cmd.skill) {
+      const picked = cmd.skill;
+      setInput((prev) => prev.replace(/(^|\s)\/[^\s]*$/, '$1'));
+      setSelectedSkills((prev) =>
+        prev.some((s) => s.id === picked.id || (s.dirName && s.dirName === picked.dirName)) ? prev : [...prev, picked],
+      );
+      setTimeout(() => inputRef.current?.focus(), 0);
+    }
+  };
 
   const scrollToBottom = useCallback(() => {
     requestAnimationFrame(() => {
-      endRef.current?.scrollIntoView({ behavior: 'smooth' });
+      const el = messagesContainerRef.current;
+      if (el) {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      }
     });
   }, []);
 
@@ -401,8 +474,9 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
 
   const handleSend = async () => {
     const text = input.trim();
+    const hasSkills = channel !== 'qq' && selectedSkills.length > 0;
     const hasMedia = pendingImages.length > 0 || pendingFiles.length > 0;
-    if ((!text && !hasMedia) || sending) return;
+    if ((!text && !hasSkills && !hasMedia) || sending) return;
 
     if (channel === 'qq') {
       if (!text) return;
@@ -459,10 +533,12 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
     }
 
     const displayContent =
-      text ||
+      (hasSkills ? formatMessageWithSkills(selectedSkills, text) : text) ||
       (imagePaths.length > 0 ? '[图片]' : `[文件] ${attachedFiles.map((f) => f.name).join('、')}`);
 
     setInput('');
+    setSelectedSkills([]);
+    setSkillMenuOpen(false);
 
     const targetBotId = botId;
     const userMsg: ChatBubble = {
@@ -672,7 +748,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
     : tabs;
 
   return (
-    <div className="h-full flex bg-[#18181a] text-[#e5e5e7] relative overflow-hidden">
+    <div className="h-full min-h-0 flex bg-[#18181a] text-[#e5e5e7] relative overflow-hidden">
       {/* 左侧多 Bot 会话列表（打开 2 个及以上 Bot 时自动显示，对齐 macOS QQ NT 截图） */}
       {showMultiBotSidebar && (
         <div className="w-[188px] shrink-0 bg-[#151517] border-r border-white/[0.06] flex flex-col">
@@ -772,9 +848,9 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
       )}
 
       {/* 右侧主对话区 */}
-      <div className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 relative overflow-hidden">
       {/* 顶栏：macOS QQ NT 极简暗色顶栏 */}
-      <div className="px-4 py-2.5 border-b border-white/[0.06] bg-[#1a1a1d] flex items-center gap-2.5">
+      <div className="shrink-0 px-4 py-2.5 border-b border-white/[0.06] bg-[#1a1a1d] flex items-center gap-2.5">
         <div className="relative shrink-0">
           <div className="w-8 h-8 rounded-full bg-[#2a2a2e] border border-white/10 flex items-center justify-center text-base">
             {channel==='qq'?qqAvatar(avatar):avatar}
@@ -844,7 +920,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
 
       {/* QQ 渠道目标 OpenID 配置条 */}
       {channel === 'qq' && (
-        <div className="px-3.5 py-1.5 border-b border-white/10 bg-black/20 flex items-center gap-2 text-[11px]">
+        <div className="shrink-0 px-3.5 py-1.5 border-b border-white/10 bg-black/20 flex items-center gap-2 text-[11px]">
           <span className="text-desktop-muted shrink-0">接收人 OpenID：</span>
           <input
             type="text"
@@ -862,7 +938,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
       )}
 
       {/* 消息气泡区 */}
-      <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
+      <div ref={messagesContainerRef} className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-3">
         {loading ? (
           <div className="h-full flex items-center justify-center text-xs text-desktop-muted gap-1.5">
             <Loader2 size={14} className="animate-spin" />
@@ -914,9 +990,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
                     >
                       {trimmedContent && (
                         isUser ? (
-                          <div className="prose prose-invert prose-xs max-w-none [&_p]:my-0.5 [&_a]:text-white [&_a]:underline">
-                            <MarkdownContent content={trimmedContent} />
-                          </div>
+                          <UserMessageContent content={trimmedContent} skills={availableSkills} variant="accent" />
                         ) : (
                           <div className="prose prose-invert prose-xs max-w-none [&_p]:my-1 [&_pre]:my-1.5 [&_ul]:my-1 [&_ol]:my-1">
                             <MarkdownWithThink content={trimmedContent} />
@@ -958,10 +1032,34 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
       </div>
 
       {/* 底部 QQ 风格输入区（支持图片、音频/视频/文档附件与粘贴截图） */}
-      <div className="p-2.5 border-t border-white/10 bg-black/20 space-y-2">
-        {/* 待发送媒体预览条 */}
-        {(pendingImages.length > 0 || pendingFiles.length > 0) && (
+      <div className="shrink-0 p-2.5 border-t border-white/10 bg-black/20 space-y-2">
+        {/* 待发送媒体、文件与已选技能预览条 */}
+        {(selectedSkills.length > 0 || pendingImages.length > 0 || pendingFiles.length > 0) && (
           <div className="flex flex-wrap gap-1.5">
+            {selectedSkills.map((sk) => (
+              <span
+                key={sk.dirName || sk.id}
+                title={sk.description ? `${sk.name}：${sk.description}` : sk.name}
+                className="inline-flex items-center gap-1 rounded-full border border-amber-400/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-200"
+              >
+                <Wand2 size={11} className="text-amber-300 shrink-0" />
+                <span>技能</span>
+                <span className="opacity-50">·</span>
+                <span className="max-w-[140px] truncate">{sk.name || sk.dirName || sk.id}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedSkills((prev) =>
+                      prev.filter((item) => (item.dirName || item.id) !== (sk.dirName || sk.id)),
+                    )
+                  }
+                  className="ml-0.5 rounded-full p-0.5 hover:bg-amber-400/20 text-amber-300 hover:text-amber-100"
+                  title="移除技能"
+                >
+                  <X size={10} />
+                </button>
+              </span>
+            ))}
             {pendingImages.map((img, idx) => (
               <div key={img.previewUrl} className="relative group w-12 h-12 rounded-lg overflow-hidden border border-white/15">
                 <img src={img.previewUrl} alt="待发送图片" className="w-full h-full object-cover" />
@@ -1074,11 +1172,23 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
 
         <div className="flex items-end gap-2">
           <textarea
+            ref={inputRef}
             rows={2}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={handleBotInputChange}
             onPaste={handlePaste}
             onKeyDown={(e) => {
+              if (skillMenuOpen) {
+                if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key)) {
+                  e.preventDefault();
+                  return;
+                }
+              }
+              if (e.key === 'Backspace' && input === '' && selectedSkills.length > 0) {
+                e.preventDefault();
+                setSelectedSkills((prev) => prev.slice(0, -1));
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void handleSend();
@@ -1087,7 +1197,9 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
             placeholder={
               channel === 'qq'
                 ? `给 ${botName} 发 QQ 消息… (Enter 发送)`
-                : `给 ${botName} 发消息，支持粘贴截图… (Enter 发送，Shift+Enter 换行)`
+                : selectedSkills.length > 0
+                  ? `输入具体要求，${botName} 将按上方技能执行…`
+                  : `给 ${botName} 发消息，输入 / 引用技能，支持粘贴截图…`
             }
             className="flex-1 bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-desktop-text outline-none resize-none placeholder:text-desktop-muted/50 focus:border-desktop-highlight/50"
           />
@@ -1104,7 +1216,7 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
           ) : (
             <button
               type="button"
-              disabled={(!input.trim() && pendingImages.length === 0 && pendingFiles.length === 0) || (!sessionId && channel !== 'qq')}
+              disabled={(!input.trim() && selectedSkills.length === 0 && pendingImages.length === 0 && pendingFiles.length === 0) || (!sessionId && channel !== 'qq')}
               onClick={() => void handleSend()}
               className="h-9 px-3.5 rounded-xl bg-desktop-highlight hover:opacity-90 text-white disabled:opacity-40 inline-flex items-center justify-center gap-1 text-xs font-medium shrink-0"
             >
@@ -1113,6 +1225,14 @@ export function BotChatWindowApp({ windowId, metadata }: Props) {
             </button>
           )}
         </div>
+        <CommandPalette
+          query={skillQuery}
+          visible={skillMenuOpen}
+          position={skillMenuPos}
+          commands={skillCommands}
+          onSelect={handleSkillPick}
+          onClose={() => setSkillMenuOpen(false)}
+        />
       </div>
       </div>
     </div>

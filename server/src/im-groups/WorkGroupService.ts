@@ -87,12 +87,34 @@ export type GroupLLMCallFn = (params: {
   userPrompt: string;
 }) => Promise<string | null>;
 
+export type GroupAgentRunnerFn = (params: {
+  userId: string;
+  question: string;
+  systemPrompt: string;
+  context?: string;
+  botId?: string;
+  allowedToolNames?: string[];
+  maxSteps?: number;
+}) => Promise<{
+  content: string;
+  toolCalls?: Array<{
+    id: string;
+    toolName: string;
+    input?: Record<string, unknown>;
+    output?: unknown;
+    error?: string;
+    duration?: number;
+    status: 'completed' | 'failed';
+  }>;
+} | null>;
+
 export interface WorkGroupServiceOptions {
   db: AppDatabase;
   getLLMConfig?: (userId: string) => Promise<TaskLLMConfig | null>;
   personalAgentService?: PersonalAgentService | null;
   broadcast?: typeof broadcastToUser;
   llmCall?: GroupLLMCallFn;
+  runAgent?: GroupAgentRunnerFn;
   fetchPage?: PageFetcher;
   search?: typeof webSearch;
   now?: () => number;
@@ -140,10 +162,12 @@ export class WorkGroupService {
   private readonly personalAgentService?: PersonalAgentService | null;
   private readonly broadcast: typeof broadcastToUser;
   private readonly customLlmCall?: GroupLLMCallFn;
+  private readonly runAgent?: GroupAgentRunnerFn;
   private readonly fetchPage?: PageFetcher;
   private readonly search: typeof webSearch;
   private readonly now: () => number;
   private readonly activeLoops = new Set<string>();
+  private readonly silentReplyGroups = new Set<string>();
   private readonly searches = new Map<string,Evidence>();
   private readonly webContextByGroup = new Map<string, string>();
 
@@ -153,6 +177,7 @@ export class WorkGroupService {
     this.personalAgentService = options.personalAgentService;
     this.broadcast = options.broadcast ?? broadcastToUser;
     this.customLlmCall = options.llmCall;
+    this.runAgent = options.runAgent;
     this.fetchPage = options.fetchPage;
     this.search = options.search ?? webSearch;
     this.now = options.now ?? Date.now;
@@ -591,6 +616,67 @@ export class WorkGroupService {
       }
       return reply;
     }
+    // 当挂载了完整的 AgentOrchestrator 工具循环（runAgent）时，主管本身就是全能 X：
+    // 可以联网搜索、抓网页/读 GitHub 源码、操作浏览器、跑脚本甚至自建工具，不再因缺少工具而找借口推脱。
+    if (this.runAgent) {
+      const recentRecords = group.messages
+        .slice(-12)
+        .map((m) => `[${m.senderName}] ${(m.senderKind === 'user' ? m.content : readable(m.content)).slice(0, 1200)}`)
+        .join('\n');
+      const context = [
+        `所属项目群：${group.title}`,
+        `群目标：${group.goal}`,
+        notes.length ? `用户工作约定：\n${notes.map((n) => `- ${n.text}`).join('\n')}` : '',
+        recentRecords ? `近期群聊记录：\n${recentRecords}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      const agentPrompt = [
+        conversationStyle,
+        '你是用户的全能 X 主管，掌管整台电脑。你拥有 X-Computer 的完整工具与编排能力，请主动想办法把问题真正解决，不要找借口推脱说「我读不到」「还没读完」「做不到」「这是我这边的缺口」。',
+        '你可以自由组合的能力：',
+        '- 盘点与管理 Bot 生态：supervisor.inventory（查看所有 Bot、已装技能、插件组、MCP 与工具总数）',
+        '- 创造或升级任意 Bot：supervisor.equip_bot（新建或更新 Bot，赋予任意 tool_names、skill_ids、plugin_ids、mcp_server_ids；缺少技能时传 auto_install_skills 如 ["skillhub:<slug>"] 或 ["openclaw:<slug>"] 会自动下载安装并立即绑给 Bot）',
+        '- 自动下载或原创合成新技能：supervisor.provision_skill（从 SkillHub/OpenClaw 下载或按需求合成新 SKILL.md 并立刻装备给 Bot），也可配合 skill.list_remote / skill.install / x2050.synthesize_skill',
+        '- 接入新 MCP 并绑定 Bot：supervisor.register_mcp',
+        '- 调研与执行工具：web_search、http.request、browser.*、shell.run、python.run、file.*、x.create_app（通过 capability.search/capability.load 按需加载）',
+        '拿到真实证据或完成操作后再用清晰自然的中文直接回答重点，附上关键来源链接或操作结果；只有确实遇到不可逾越的外部限制（例如需要用户登录授权或私有仓库无权限）时，才坦诚说明具体卡点和需要的协助。',
+      ].join('\n');
+      const agentResult = await this.runAgent({
+        userId: uid,
+        question,
+        systemPrompt: agentPrompt,
+        context,
+      }).catch((err) => {
+        serverLogger.warn('im-groups', '全能主管工具执行失败，降级为普通问答', err instanceof Error ? err.message : String(err));
+        return null;
+      });
+      if (agentResult?.content?.trim()) {
+        const reply = agentResult.content.trim();
+        const latest = await this.getGroup(uid, groupId);
+        if (latest && latest.status !== 'running') {
+          await this.appendMessage(uid, latest, {
+            senderId: USER_MEMBER.id,
+            senderName: USER_MEMBER.name,
+            senderAvatar: USER_MEMBER.avatar,
+            senderKind: 'user',
+            type: 'chat',
+            content: question,
+          });
+          await this.appendMessage(uid, latest, {
+            senderId: SUPERVISOR_MEMBER.id,
+            senderName: SUPERVISOR_MEMBER.name,
+            senderAvatar: SUPERVISOR_MEMBER.avatar,
+            senderKind: 'supervisor',
+            type: 'chat',
+            content: reply,
+            toolCalls: agentResult.toolCalls as unknown as GroupCall[],
+          });
+        }
+        return reply;
+      }
+    }
+
     const records = group.messages.slice(-16).map(m=>({speaker:m.senderName,text:(m.senderKind==='user' ? m.content : readable(m.content)).slice(0,1800)}));
     const summary = group.messages.filter(m=>m.type==='summary').slice(-2).map(m=>m.content);
     const history = group.messages.filter(m=>m.senderKind==='user').slice(-6).map(m=>m.content.slice(0,800));
@@ -616,12 +702,13 @@ export class WorkGroupService {
     userId: string,
     groupId: string,
     content: string,
-    options?: { awaitSettlement?: boolean; notes?:Note[] },
+    options?: { awaitSettlement?: boolean; notes?: Note[]; skipNotify?: boolean },
   ): Promise<WorkGroup> {
     const text = content.trim();
     if (!text) throw new Error('回复内容不能为空');
     const group = await this.getGroup(userId, groupId);
     if (!group) throw new Error('群聊不存在');
+    if (options?.skipNotify) this.silentReplyGroups.add(groupId);
 
     const wasWaiting = group.status === 'waiting_user' && group.pendingDecision !== null;
     const instruction = wasWaiting && isUserInstruction(text, group.pendingDecision?.options);
@@ -1069,6 +1156,43 @@ export class WorkGroupService {
     const transcript = await this.trackCall(userId, group, step, 'group.context',
       webContext ? '群聊记录与共享网页资料' : '群聊记录',
       async () => this.formatTranscript(group), value => value);
+    // 生产环境挂载了 runAgent 时，让群内 Bot 直接带着自己绑定的技能、插件、工具和 MCP 干活
+    if (this.runAgent && !options?.mustDeliver) {
+      const botContext = [
+        `所属项目群：${group.title}`,
+        `总目标：${group.goal}`,
+        `群聊上下文：\n${transcript}`,
+        webContext ? `已读取的公开页面：\n${webContext}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      const agentRes = await this.runAgent({
+        userId,
+        botId: step.botId,
+        question: step.task,
+        systemPrompt: [
+          step.systemPrompt,
+          '你正在多人协作群里执行 X 主管分配的任务。你可以直接调用自己装备的工具、技能和 MCP（缺工具时可先用 capability.search/capability.load 查找加载）来获取真实信息并完成交付。直接输出清晰、实打实的结果。',
+        ].join('\n\n'),
+        context: botContext,
+        maxSteps: 10,
+      }).catch((err) => {
+        serverLogger.warn('im-groups', `群成员 ${step.botName} 工具执行失败，降级为普通生成`, err instanceof Error ? err.message : String(err));
+        return null;
+      });
+      if (agentRes?.content?.trim()) {
+        if (agentRes.toolCalls?.length) {
+          step.toolCalls = [
+            ...(step.toolCalls ?? []),
+            ...(agentRes.toolCalls as unknown as GroupCall[]),
+          ];
+        }
+        return {
+          status: 'done',
+          message: agentRes.content.trim(),
+        };
+      }
+    }
     const generate = (target:string) => this.trackCall(userId, group, step, 'group.generate', target,
       () => this.invokeLLM(
       userId,
@@ -1300,7 +1424,8 @@ ${options?.mustDeliver ? '- 主管已要求你现在必须交付。只能返回 
       content: summary,
     });
 
-    if (this.personalAgentService && !group.qqPrivate) {
+    const suppressNotify = this.silentReplyGroups.delete(group.id);
+    if (this.personalAgentService && !group.qqPrivate && !suppressNotify) {
       void this.personalAgentService.notifyEvent({
         userId,
         title: group.title,

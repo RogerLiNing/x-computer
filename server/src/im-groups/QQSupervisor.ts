@@ -463,7 +463,7 @@ export class QQSupervisor {
     }
     if (intent.action === 'reply') {
       if (group.status === 'running') return send(progress(group) + '\n执行中，未提交新要求。请待本轮结束后再发。');
-      group = await this.groups.postUserReply(uid, group.id, request, { awaitSettlement: true, ...(notes.length ? {notes} : {}) });
+      group = await this.groups.postUserReply(uid, group.id, request, { awaitSettlement: true, skipNotify: true, ...(notes.length ? {notes} : {}) });
     }
     if ((await this.binding(uid,peer))?.peer !== peer) return;
     if (group.pendingDecision || group.status === 'running') return send(progress(group));

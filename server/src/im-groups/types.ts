@@ -33,7 +33,7 @@ export interface WorkGroupMember {
 
 export interface GroupCall {
   id: string;
-  toolName: 'web.search' | 'group.web' | 'group.context' | 'group.generate';
+  toolName: 'web.search' | 'group.web' | 'group.context' | 'group.generate' | (string & {});
   input: { target: string; query?: string };
   status: 'running' | 'completed' | 'failed';
   duration?: number;
