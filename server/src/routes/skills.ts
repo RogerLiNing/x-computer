@@ -1,10 +1,17 @@
 import { Router } from 'express';
 import path from 'path';
+import multer from 'multer';
 import type { AppDatabase } from '../db/database.js';
 import type { UserSandboxManager } from '../tooling/UserSandboxManager.js';
-import { getDiscoveredSkills, getSkillContentByName, enrichSkillsWithLLMExtraction, deleteSkill } from '../skills/discovery.js';
+import { getDiscoveredSkills, getSkillContentByName, enrichSkillsWithLLMExtraction, deleteSkill, getSkillsRoot } from '../skills/discovery.js';
 import { installFromSkillHub, searchSkillHub } from '../skills/install.js';
+import { installSkillFromArchive, MAX_SKILL_ARCHIVE_BYTES } from '../skills/uploadArchive.js';
 import { RECOMMENDED_SKILLS } from '../config/recommendedSkills.js';
+
+const skillUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_SKILL_ARCHIVE_BYTES },
+});
 
 export function createSkillsRouter(
   getLLMConfigForScheduler: (uid: string) => Promise<{ providerId: string; modelId: string; apiKey?: string; baseUrl?: string } | null>,
@@ -150,6 +157,53 @@ export function createSkillsRouter(
       res.json(skills);
     } catch (err: any) {
       res.status(500).json({ error: err.message ?? '获取 Skills 列表失败' });
+    }
+  });
+
+  /** 手动上传 Skill 压缩包（.zip / .skill / .tar.gz / .tgz）或单个 SKILL.md 并自动解压加载 */
+  router.post('/skills/upload', (req, res, next) => {
+    skillUpload.single('file')(req, res, (err: unknown) => {
+      if (err) {
+        const msg =
+          err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+            ? `压缩包超过大小限制（最大 ${Math.round(MAX_SKILL_ARCHIVE_BYTES / 1024 / 1024)} MB）`
+            : err instanceof Error
+              ? err.message
+              : '上传失败';
+        res.status(400).json({ ok: false, error: msg });
+        return;
+      }
+      next();
+    });
+  }, async (req, res) => {
+    try {
+      const file = req.file;
+      if (!file?.buffer) {
+        res.status(400).json({ ok: false, error: '请选择要上传的 Skill 压缩包（.zip / .skill / .tar.gz / .tgz）或 SKILL.md' });
+        return;
+      }
+      const userId = (req as { userId?: string }).userId;
+      const targetRoot =
+        userId && userId !== 'anonymous' && userSandboxManager
+          ? path.join(userSandboxManager.getUserWorkspaceRoot(userId), 'skills')
+          : getSkillsRoot(userId);
+      const result = await installSkillFromArchive({
+        buffer: file.buffer,
+        originalName: file.originalname || 'skill.zip',
+        targetRoot,
+      });
+      if (!result.ok) {
+        res.status(400).json({ ok: false, error: result.message });
+        return;
+      }
+      res.json({
+        success: true,
+        dirName: result.dirName,
+        installed: result.installed,
+        message: result.message,
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message ?? '上传加载 Skill 失败' });
     }
   });
 

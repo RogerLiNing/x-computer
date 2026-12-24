@@ -17,6 +17,12 @@ import type {AgentDefinition} from '../../../shared/src/index.js';
 import {UncertainToolOutcomeError} from '../tooling/UncertainToolOutcomeError.js';
 import { SendApprovalRequiredError, SendExecutionDeniedError, SEND_TOOLS, type SendApproval } from '../tooling/sendApproval.js';
 import {ShellApprovalRequiredError,ShellExecutionDeniedError,type ShellApproval} from '../tooling/shellApproval.js';
+import {
+  APPROVAL_MODE_CONFIG_KEY,
+  parseApprovalMode,
+  shouldAutoApproveSend,
+  shouldAutoApproveShell,
+} from '../tooling/approvalMode.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {constants} from 'node:fs';
 import {prepareExpertInputs,type ExpertInputFile} from './ExpertInputStore.js';
@@ -1344,6 +1350,9 @@ export class ChatRunService {
   }
 
   private async executeOwned(record:RunRecord,signal:AbortSignal):Promise<void> {
+    let autoApprovals = 0;
+    const MAX_AUTO_APPROVALS = 25;
+    while (true) {
     try {
       const selected = await this.resolveModelSelection(record);
       const llmConfig = await this.options.getLLMConfig(record.userId, selected.providerId, selected.modelId);
@@ -1419,16 +1428,39 @@ export class ChatRunService {
         await this.verifyArtifacts(record);
         signal.throwIfAborted(); record.status = 'completed'; record.error = undefined;
       }
+      break;
     } catch (error) {
       if(error instanceof RunOwnershipLostError){console.warn('[ChatRun] execution fenced',record.id,error.message);return;}
       if (error instanceof UserInputRequiredError) {
         await this.deferQuestion(record, error);
         if (signal.aborted) this.cancelQuestion(record);
+        break;
       } else if (error instanceof ShellApprovalRequiredError || error instanceof SendApprovalRequiredError) {
+        const rawMode = await this.options.db.getConfig(record.userId, APPROVAL_MODE_CONFIG_KEY).catch(() => undefined);
+        const mode = parseApprovalMode(rawMode);
+        const canAuto =
+          !signal.aborted &&
+          autoApprovals < MAX_AUTO_APPROVALS &&
+          (error instanceof ShellApprovalRequiredError
+            ? shouldAutoApproveShell(mode, error.request.command)
+            : shouldAutoApproveSend(mode));
         if (error instanceof ShellApprovalRequiredError) await this.deferShell(record, error);
         else await this.deferSend(record, error);
         const approval = this.openApproval(record);
-        if (signal.aborted && approval) this.cancelUnstartedApproval(record, approval);
+        if (signal.aborted && approval) {
+          this.cancelUnstartedApproval(record, approval);
+          break;
+        }
+        if (canAuto && approval) {
+          approval.status = 'approved';
+          record.status = 'running';
+          record.error = undefined;
+          autoApprovals += 1;
+          await this.save(record);
+          console.info('[ChatRun] auto-approved', record.id, mode, error instanceof ShellApprovalRequiredError ? 'shell' : 'send');
+          continue;
+        }
+        break;
       }
       else {
       const pending = this.uncertainCalls(record);
@@ -1439,7 +1471,9 @@ export class ChatRunService {
         : signal.aborted ? '执行已停止，可从保存的步骤恢复。' : error instanceof Error ? error.message : String(error);
       const approval = this.openApproval(record);
       if (signal.aborted && approval?.status === 'approved') this.cancelUnstartedApproval(record, approval);
+      break;
       }
+    }
     }
     try { await this.saveAssistant(record); await this.save(record); }
     catch (error) {

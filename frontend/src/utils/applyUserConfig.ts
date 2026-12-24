@@ -72,6 +72,9 @@ export function applyUserConfigToStores(c: UserConfigMap): void {
   if (isWallpaperId(c?.wallpaper_id)) {
     configStore.setWallpaperIdFromCloud(c.wallpaper_id);
   }
+  if (c?.approval_mode === 'ask' || c?.approval_mode === 'auto' || c?.approval_mode === 'all') {
+    configStore.setApprovalModeFromCloud(c.approval_mode);
+  }
   if (c?.installed_apps != null && Array.isArray(c.installed_apps)) {
     setInstalledFromCloud(c.installed_apps);
   } else if (getInstalledApps().length > 0) {

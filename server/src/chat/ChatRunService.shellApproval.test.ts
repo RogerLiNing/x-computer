@@ -15,6 +15,7 @@ import { SandboxShell } from '../tooling/SandboxShell.js';
 async function fixture() {
   const root=await mkdtemp(path.join(os.tmpdir(),'shell-consent-')),native=new SqliteAppDatabase(root),db=new SqliteDatabaseAdapter(native),sandbox=new SandboxFS(root);
   await sandbox.init();await db.ensureUser('owner');await db.ensureUser('other');
+  await db.setConfig('owner','approval_mode','ask');
   const orchestrator=new AgentOrchestrator(new AuditLogger(),sandbox,undefined,db);
   const handler=createShellRunHandler({resolveFS:async()=>sandbox} as never);
   const loop=vi.spyOn(orchestrator,'runChatAgentLoop').mockImplementation(async params=>{

@@ -139,7 +139,7 @@ export function ChatRunPanel({ run, error, onStop, onResume, onOpen, onRefresh, 
         onClick={()=>{dialogRef.current?.showModal();setPanelOpen(true);closeRef.current?.focus({preventScroll:true});}}
         className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 py-2 text-sm ${pendingCount?'text-amber-200 bg-amber-500/10':'text-desktop-muted hover:bg-white/5'}`}>
         {active?<Loader2 size={15} className="animate-spin"/>:<PanelRight size={15}/>}
-        <span className="sm:hidden">进度</span><span className="hidden sm:inline">{needsDecision?'需要你决定':active?run?.status==='stopping'?'正在停下':'正在做':'进度与成果'}</span>
+        <span className="sm:hidden">进度</span><span className="hidden sm:inline">{needsDecision?'本对话待决定':active?run?.status==='stopping'?'正在停下':'正在做':'进度与成果'}</span>
         {!!pendingCount&&<span aria-live="polite" aria-label={`${pendingCount} 件待处理`} className="rounded-full bg-amber-500/15 px-1.5 text-xs">{pendingCount}</span>}
       </button>
       {run?.status==='running'&&<button type="button" onClick={onStop} aria-label="停止当前任务" title="先停一下" className="min-h-10 min-w-10 rounded-lg p-2 text-red-400 hover:bg-white/5"><Square size={15}/></button>}

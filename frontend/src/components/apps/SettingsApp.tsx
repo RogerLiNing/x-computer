@@ -3,7 +3,7 @@ import { ScheduledRuns } from './ScheduledRuns';
 import { PersonalAgentSettingsTab } from './PersonalAgentSettingsTab';
 import { MemorySettingsTab } from './MemorySettingsTab';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { Shield, Zap, Monitor, Bot, Info, Plus, Trash2, Key, Package, FileText, ChevronDown, ChevronRight, RefreshCw, Plug, Globe, Terminal, Copy, ChevronUp, Sparkles, Music2, User, Mail, MessageSquare, Pencil, Search, Server, Edit, TestTube, CreditCard, ExternalLink, Wrench, CheckCircle, ToggleRight, BarChart2, Webhook as WebhookIcon, Clock, Activity, Link, Users, ShieldAlert, Bell, Send, Brain, Keyboard, Code, History, Loader2, Eye, AlertTriangle } from 'lucide-react';
+import { Shield, Zap, Monitor, Bot, Info, Plus, Trash2, Key, Package, FileText, ChevronDown, ChevronRight, RefreshCw, Plug, Globe, Terminal, Copy, ChevronUp, Sparkles, Music2, User, Mail, MessageSquare, Pencil, Search, Server, Edit, TestTube, CreditCard, ExternalLink, Wrench, CheckCircle, ToggleRight, BarChart2, Webhook as WebhookIcon, Clock, Activity, Link, Users, ShieldAlert, Bell, Send, Brain, Keyboard, Code, History, Loader2, Eye, AlertTriangle, Upload } from 'lucide-react';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { useTranslation } from 'react-i18next';
 import { useDesktopStore } from '@/store/desktopStore';
@@ -5459,6 +5459,10 @@ function SkillsSettings() {
   const [skillSearchQuery, setSkillSearchQuery] = useState('');
   const [skillSearchResults, setSkillSearchResults] = useState<Array<{ slug: string; version?: string; description: string }>>([]);
   const [skillSearching, setSkillSearching] = useState(false);
+  const [uploadingSkill, setUploadingSkill] = useState(false);
+  const [uploadSkillMessage, setUploadSkillMessage] = useState<string | null>(null);
+  const [uploadDragOver, setUploadDragOver] = useState(false);
+  const skillFileInputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isFirstMount = useRef(true);
 
@@ -5550,6 +5554,24 @@ function SkillsSettings() {
     });
   }, []);
 
+  const handleUploadSkillFile = useCallback(async (file: File | null | undefined) => {
+    if (!file) return;
+    setUploadingSkill(true);
+    setError(null);
+    setUploadSkillMessage(null);
+    try {
+      const res = await api.uploadSkillArchive(file);
+      setUploadSkillMessage(res.message || 'Skill 已上传并加载完成');
+      window.dispatchEvent(new Event('x:skills-changed'));
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '上传 Skill 压缩包失败');
+    } finally {
+      setUploadingSkill(false);
+      if (skillFileInputRef.current) skillFileInputRef.current.value = '';
+    }
+  }, [load]);
+
   if (loading) {
     return (
       <div className="space-y-4">
@@ -5566,6 +5588,59 @@ function SkillsSettings() {
         {saveLoading && <span className="text-xs text-desktop-muted">保存中…</span>}
         {saveMessage === 'ok' && <span className="text-xs text-green-400">已保存</span>}
         {saveMessage === 'fail' && <span className="text-xs text-amber-400/90">同步失败</span>}
+      </div>
+
+      {/* 手动上传 Skill 压缩包 */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setUploadDragOver(true);
+        }}
+        onDragLeave={() => setUploadDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setUploadDragOver(false);
+          const dropped = e.dataTransfer.files?.[0];
+          void handleUploadSkillFile(dropped);
+        }}
+        className={`rounded-lg border border-dashed p-4 space-y-2 transition-colors ${
+          uploadDragOver
+            ? 'border-desktop-accent bg-desktop-accent/10'
+            : 'border-white/15 bg-white/[0.02]'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h4 className="text-xs font-medium text-desktop-text flex items-center gap-1.5">
+              <Upload size={12} />
+              上传 Skill 压缩包
+            </h4>
+            <p className="text-[11px] text-desktop-muted mt-0.5">
+              支持拖入或选择 <span className="text-desktop-text/80">.zip</span>、<span className="text-desktop-text/80">.skill</span>、<span className="text-desktop-text/80">.tar.gz</span>、<span className="text-desktop-text/80">.tgz</span> 或单个 <span className="text-desktop-text/80">SKILL.md</span>（最大 20 MB，支持包含多个 Skill 目录的压缩包，上传后自动解压并立即生效）。
+            </p>
+          </div>
+          <div className="shrink-0">
+            <input
+              ref={skillFileInputRef}
+              type="file"
+              accept=".zip,.skill,.tar.gz,.tgz,.md"
+              className="hidden"
+              onChange={(e) => void handleUploadSkillFile(e.target.files?.[0])}
+            />
+            <button
+              type="button"
+              disabled={uploadingSkill}
+              onClick={() => skillFileInputRef.current?.click()}
+              className="px-3 py-2 rounded-lg text-xs bg-desktop-accent/30 hover:bg-desktop-accent/50 text-desktop-text disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              {uploadingSkill ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
+              {uploadingSkill ? '解压加载中…' : '选择文件上传'}
+            </button>
+          </div>
+        </div>
+        {uploadSkillMessage && (
+          <p className="text-[11px] text-green-400">{uploadSkillMessage}</p>
+        )}
       </div>
 
       <div className="rounded-lg border border-white/10 bg-white/[0.02] p-4 space-y-3">

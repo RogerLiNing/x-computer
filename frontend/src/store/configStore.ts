@@ -119,10 +119,30 @@ export interface ContextMenuState {
 /** 消息渲染模式 */
 export type RenderMode = 'markdown' | 'html' | 'react';
 
+/** 审核/权限模式：每次确认 / Auto（自动放行常规命令）/ All Permission（全部免审） */
+export type ApprovalMode = 'ask' | 'auto' | 'all';
+
+const APPROVAL_MODE_STORAGE_KEY = 'x-computer-approval-mode';
+
+function loadApprovalMode(): ApprovalMode {
+  try {
+    const stored = localStorage.getItem(APPROVAL_MODE_STORAGE_KEY);
+    if (stored === 'auto' || stored === 'all' || stored === 'ask') return stored;
+  } catch {
+    // ignore
+  }
+  return 'all';
+}
+
 interface ConfigStore {
   // Message render mode
   renderMode: RenderMode;
   setRenderMode: (mode: RenderMode) => void;
+
+  // Approval / permission mode
+  approvalMode: ApprovalMode;
+  setApprovalMode: (mode: ApprovalMode) => void;
+  setApprovalModeFromCloud: (mode: unknown) => void;
 
   // Appearance — Signal Ink wallpaper
   wallpaperId: WallpaperId;
@@ -185,6 +205,19 @@ export const useConfigStore = create<ConfigStore>((set, _get) => ({
     set({ renderMode: mode });
     try { localStorage.setItem('x-computer-render-mode', mode); } catch { /* ignore */ }
     api.setUserConfigKey('render_mode', mode).catch(() => {});
+  },
+
+  // -- Approval Mode --
+  approvalMode: typeof window !== 'undefined' ? loadApprovalMode() : 'all',
+  setApprovalMode: (mode) => {
+    try { localStorage.setItem(APPROVAL_MODE_STORAGE_KEY, mode); } catch { /* ignore */ }
+    set({ approvalMode: mode });
+    api.setUserConfigKey('approval_mode', mode).catch(() => {});
+  },
+  setApprovalModeFromCloud: (mode) => {
+    const next: ApprovalMode = mode === 'auto' || mode === 'all' || mode === 'ask' ? mode : 'all';
+    try { localStorage.setItem(APPROVAL_MODE_STORAGE_KEY, next); } catch { /* ignore */ }
+    set({ approvalMode: next });
   },
 
   // -- Wallpaper --

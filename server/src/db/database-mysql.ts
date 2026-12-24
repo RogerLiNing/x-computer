@@ -964,7 +964,7 @@ export class MysqlDatabase {
 
   getMessages(sessionId: string, limit = 200): Promise<ChatMessageRow[]> {
     return this.query<ChatMessageRow>(
-      'SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT ?',
+      "SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, CASE WHEN role = 'user' THEN 0 ELSE 1 END ASC, id ASC LIMIT ?",
       [sessionId, limit],
     );
   }

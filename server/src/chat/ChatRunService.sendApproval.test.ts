@@ -29,6 +29,7 @@ async function fixture() {
   const native = new SqliteAppDatabase(root);
   const db = new SqliteDatabaseAdapter(native);
   await db.ensureUser('owner');
+  await db.setConfig('owner', 'approval_mode', 'ask');
   await db.setConfig('owner', 'telegram_config', JSON.stringify({ enabled: true, botToken: 'fixture-token' }));
   const sandbox = new SandboxFS(root);
   const make = (database = db) => new ChatRunService({

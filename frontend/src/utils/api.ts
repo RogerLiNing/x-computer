@@ -1491,6 +1491,30 @@ export const api = {
       body: JSON.stringify({ source }),
     }),
 
+  /** 手动上传 Skill 压缩包（.zip / .skill / .tar.gz / .tgz）或单个 SKILL.md 并自动解压加载 */
+  uploadSkillArchive: async (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const headers: Record<string, string> = {};
+    const userId = getUserIdOrNull();
+    if (userId) headers['X-User-Id'] = userId;
+    const res = await fetch('/api/skills/upload', {
+      method: 'POST',
+      headers,
+      body: formData,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || '上传 Skill 压缩包失败');
+    }
+    return data as {
+      success: boolean;
+      dirName?: string;
+      installed?: Array<{ dirName: string; id: string; name: string; description: string }>;
+      message?: string;
+    };
+  },
+
   /** 删除 Skill：移除 skills/<dirName> 目录 */
   deleteSkill: (dirName: string) =>
     request<{ success: boolean }>(`/skills/${encodeURIComponent(dirName)}`, { method: 'DELETE' }),

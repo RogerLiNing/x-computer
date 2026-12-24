@@ -8,10 +8,10 @@ declare global {
   }
 }
 import { useTranslation } from 'react-i18next';
-import { Send, Bot, User, Sparkles, Loader2, Clock, CheckCircle2, XCircle, ArrowRight, ChevronDown, ChevronRight, ChevronUp, Wrench, Copy, RotateCcw, Trash2, MessageSquarePlus, MessageSquare, PanelLeftClose, PanelLeft, Pencil, X, Download, ImagePlus, Square, Paperclip, FileText, FileSpreadsheet, Presentation, Image as ImageIcon, PackageCheck, Eye, Code, Search, Volume2, VolumeX, Calculator, Pin, Mic, MicOff, Bell, BarChart2, ThumbsUp, ThumbsDown, Edit2, Star, GitBranch, Archive, ArchiveRestore, Link, Wand2, GitCompare, Columns, Ellipsis, CircleHelp } from 'lucide-react';
+import { Send, Bot, User, Sparkles, Loader2, Clock, CheckCircle2, XCircle, ArrowRight, ChevronDown, ChevronRight, ChevronUp, Wrench, Copy, RotateCcw, Trash2, MessageSquarePlus, MessageSquare, PanelLeftClose, PanelLeft, Pencil, X, Download, ImagePlus, Square, Paperclip, FileText, FileSpreadsheet, Presentation, Image as ImageIcon, PackageCheck, Eye, Code, Search, Volume2, VolumeX, Calculator, Pin, Mic, MicOff, Bell, BarChart2, ThumbsUp, ThumbsDown, Edit2, Star, GitBranch, Archive, ArchiveRestore, Link, Wand2, GitCompare, Columns, Ellipsis, CircleHelp, Shield, ShieldAlert } from 'lucide-react';
 import { useDesktopStore } from '@/store/desktopStore';
 import { useConnectionStore } from '@/store/connectionStore';
-import { useConfigStore } from '@/store/configStore';
+import { useConfigStore, type ApprovalMode } from '@/store/configStore';
 import { useTaskStore } from '@/store/taskStore';
 import { useLLMConfigStore } from '@/store/llmConfigStore';
 import { useAiDocumentStore } from '@/store/aiDocumentStore';
@@ -34,6 +34,7 @@ import { ToastContainer } from '@/components/shared/ToastContainer';
 import { ContextTreemap } from './ChatApp/ContextTreemap';
 import { useChatRun } from './ChatApp/useChatRun';
 import { ChatRunPanel } from './ChatApp/ChatRunPanel';
+import { InlineDecisionCard, hasPendingDecision } from './ChatApp/InlineDecisionCard';
 import { QuickActions } from './ChatApp/components/QuickActions';
 import type { Message } from './ChatApp/Message';
 import { DEFAULT_MAX_CHAT_ROUNDS, type AgentOption } from './ChatApp/chatConstants';
@@ -311,6 +312,9 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     },
   ]);
   const renderMode = useConfigStore(state=>state.renderMode);
+  const approvalMode = useConfigStore((state) => state.approvalMode);
+  const setApprovalMode = useConfigStore((state) => state.setApprovalMode);
+  const [approvalMenuOpen, setApprovalMenuOpen] = useState(false);
   const [showAdvancedTools, setShowAdvancedTools] = useState(false);
   const [inputHistoryIndex, setInputHistoryIndex] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -2754,6 +2758,11 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
                           ? isLoading&&msg.id===messages.at(-1)?.id?<p>正在准备内容…</p>:<MultiRenderer content={msg.content} mode={renderMode}/>
                           : <MarkdownWithThink content={msg.content} />}
                       </div>
+                      <InlineDecisionCard
+                        run={chatRun.runs.find((run) => run.id === msg.runId || run.assistantMessageId === msg.id)}
+                        onRunChanged={chatRun.follow}
+                        onRefresh={chatRun.refresh}
+                      />
                     </div>
                   ) : msg.role === 'system' ? (
                     <div className="chat-markdown text-xs text-gray-200/90 leading-relaxed [&_p]:my-1 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:space-y-1 [&_li]:block [&_li]:my-0.5 [&_li]:leading-relaxed [&_code]:bg-white/10 [&_code]:px-1 [&_code]:rounded [&_code]:text-[11px] [&_pre]:bg-white/10 [&_pre]:p-2 [&_pre]:rounded-lg [&_pre]:overflow-x-auto [&_pre]:my-1.5 [&_strong]:font-semibold [&_a]:text-[#C8A96E] [&_a]:underline [&_h1]:text-sm [&_h2]:text-sm [&_h3]:text-xs [&_table]:border-collapse [&_th]:border [&_th]:border-white/20 [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:border-white/20 [&_td]:px-2 [&_td]:py-1">
@@ -3066,6 +3075,16 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
             onFocusInput={() => inputRef.current?.focus()}
           />
         )}
+        {hasPendingDecision(chatRun.run) &&
+          !messages.some((m) => m.runId === chatRun.run?.id || m.id === chatRun.run?.assistantMessageId) && (
+            <div className="px-1 pb-2">
+              <InlineDecisionCard
+                run={chatRun.run}
+                onRunChanged={chatRun.follow}
+                onRefresh={chatRun.refresh}
+              />
+            </div>
+          )}
         <div ref={messagesEndRef} />
 
       {/* Close h-full flex container before fixed overlay */}
@@ -3467,6 +3486,87 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
             >
               <Bell size={16} className="sm:size-4" />
             </button>
+            <div className="relative ml-auto shrink-0">
+              <button
+                type="button"
+                onClick={() => setApprovalMenuOpen((o) => !o)}
+                title="切换执行审核模式（每次确认 / Auto / 全部免审）"
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium border transition-colors ${
+                  approvalMode === 'all'
+                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                    : approvalMode === 'auto'
+                      ? 'border-sky-400/40 bg-sky-500/15 text-sky-200'
+                      : 'border-white/10 bg-white/[0.04] text-gray-300 hover:bg-white/10'
+                }`}
+              >
+                {approvalMode === 'all' ? (
+                  <ShieldAlert size={12} className="shrink-0" />
+                ) : (
+                  <Shield size={12} className="shrink-0" />
+                )}
+                <span>
+                  {approvalMode === 'all'
+                    ? '全部免审'
+                    : approvalMode === 'auto'
+                      ? 'Auto'
+                      : '每次确认'}
+                </span>
+                <ChevronDown size={11} className="opacity-70" />
+              </button>
+              {approvalMenuOpen && (
+                <div
+                  className="fixed sm:absolute bottom-full right-0 mb-1.5 z-50 w-60 rounded-xl border border-white/15 bg-[#1b1b1f] shadow-2xl p-1.5 space-y-1"
+                  onMouseLeave={() => setApprovalMenuOpen(false)}
+                >
+                  {(
+                    [
+                      {
+                        mode: 'ask' as ApprovalMode,
+                        label: '每次确认',
+                        desc: '运行命令和外发消息前先询问你',
+                      },
+                      {
+                        mode: 'auto' as ApprovalMode,
+                        label: 'Auto 自动放行',
+                        desc: '常规命令自动运行，高风险命令和外发消息仍确认',
+                      },
+                      {
+                        mode: 'all' as ApprovalMode,
+                        label: 'All Permission 全部免审',
+                        desc: '命令与外发消息全部自动放行（仅拦截极度危险命令）',
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const active = approvalMode === item.mode;
+                    return (
+                      <button
+                        key={item.mode}
+                        type="button"
+                        onClick={() => {
+                          setApprovalMode(item.mode);
+                          setApprovalMenuOpen(false);
+                        }}
+                        className={`w-full text-left rounded-lg px-2.5 py-2 transition-colors ${
+                          active
+                            ? item.mode === 'all'
+                              ? 'bg-amber-500/20 text-amber-100'
+                              : item.mode === 'auto'
+                                ? 'bg-sky-500/20 text-sky-100'
+                                : 'bg-white/10 text-white'
+                            : 'text-gray-300 hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-xs font-medium">
+                          <span>{item.label}</span>
+                          {active && <span className="text-[10px] opacity-80">当前</span>}
+                        </div>
+                        <p className="text-[10px] text-gray-400 mt-0.5 leading-snug">{item.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
           {(draftSaveFailed || isLoading || chatRun.isRunning) && (
             <p className="text-xs text-gray-400" aria-live="polite">{draftSaveFailed ? '草稿没能存好，关页面前请先复制这段话。' : '我还在做。你可以先写下一句话，等做好后再发送。'}</p>
