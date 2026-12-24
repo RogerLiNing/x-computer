@@ -1,3 +1,4 @@
+import { ExecutionProgress } from '@/components/shared/ExecutionProgress';
 import { useChatDraft } from '@/hooks/useChatDraft';
 import {useReminderMessages,mergeConcurrentReminders,type ReminderMessage} from '@/hooks/useReminderMessages';
 import { shouldSubmitChat } from './ChatApp/chatHelpers';
@@ -6,7 +7,7 @@ import { shouldSubmitChat } from './ChatApp/chatHelpers';
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Brain, Send, Loader2, Bell, Key, HelpCircle, Info, Sparkles, Play, Clock, Bot, User, Wrench, ChevronDown, ChevronRight, CheckCircle2, XCircle, Copy, Check, Users, MessageCircle, Square, MessageSquare, Plus } from 'lucide-react';
+import { Brain, Send, Loader2, Bell, Key, HelpCircle, Info, Sparkles, Play, Clock, Bot, User, ChevronDown, ChevronRight, CheckCircle2, Copy, Check, Users, MessageCircle, Square, MessageSquare, Plus, GitBranch, Network, Dna, Shield, RefreshCw } from 'lucide-react';
 import { useDesktopStore } from '@/store/desktopStore';
 import { useConnectionStore } from '@/store/connectionStore';
 import { useLLMConfigStore } from '@/store/llmConfigStore';
@@ -16,10 +17,17 @@ import { useTaskStore } from '@/store/taskStore';
 import { setMiniAppsFromApi } from '@/appRegistry';
 import { api, type ChatRunSnapshot, type ChatRunArtifact } from '@/utils/api';
 import { buildComputerContext, formatComputerContextForPrompt, formatTaskSummaryForPrompt } from '@/utils/computerContext';
-import { MarkdownContent, AgentActivityPanel, type ToolCallRecord } from '@/components/shared';
+import { MarkdownContent, ToolCallBlock as SharedToolCallBlock, type ToolCallRecord } from '@/components/shared';
 import { LivingAIStatusPanel } from './XApp/LivingAIStatusPanel';
+import { X2050WorldForesightView } from './XApp/X2050WorldForesightView';
+import { X2050CausalGraphView } from './XApp/X2050CausalGraphView';
+import { X2050EvolutionLabView } from './XApp/X2050EvolutionLabView';
+import { X2050ContractsView } from './XApp/X2050ContractsView';
+import type { X2050Overview } from '@/types/x2050';
 import { useChatRun } from './ChatApp/useChatRun';
 import { ChatRunPanel } from './ChatApp/ChatRunPanel';
+
+type X2050ConsoleTab = 'intent' | 'world' | 'causal' | 'evolution' | 'contracts';
 
 const DISPLAY_TIMEZONE = 'Asia/Shanghai';
 /** 按需加载模式下已加载的工具名，跨消息持久化 */
@@ -48,6 +56,7 @@ const TYPE_LABELS: Record<string, { label: string; icon: typeof Info }> = {
 };
 
 interface ChatMessage {
+  runId?: string;
   id: string;
   role: 'user' | 'assistant';
   content: string;
@@ -112,13 +121,6 @@ function TeamRunResultCard({ input, output }: { input?: Record<string, unknown>;
 
 /** 可展开的工具调用块（与 AI 助手一致）；群组/团队执行用专用卡片展示协作过程 */
 function ToolCallBlock({ tc }: { tc: ToolCallRecord }) {
-  const [expanded, setExpanded] = useState(false);
-  const tools = useConnectionStore((s) => s.tools);
-  const fetchTools = useConnectionStore((s) => s.fetchTools);
-  useEffect(() => {
-    fetchTools();
-  }, [fetchTools]);
-  const toolDisplayName = tools.find((t) => t.name === tc.toolName)?.displayName ?? tc.toolName;
   const isGroupRun = tc.toolName === 'x.run_group' && tc.status === 'completed' && tc.output != null && typeof tc.output === 'object' && 'results' in (tc.output as object);
   const isTeamRun = tc.toolName === 'x.run_team' && tc.status === 'completed' && tc.output != null;
   if (isGroupRun) {
@@ -127,70 +129,7 @@ function ToolCallBlock({ tc }: { tc: ToolCallRecord }) {
   if (isTeamRun) {
     return <TeamRunResultCard input={tc.input as Record<string, unknown>} output={tc.output} />;
   }
-  const statusIcon =
-    tc.status === 'running' ? (
-      <Loader2 size={10} className="text-blue-400 animate-spin shrink-0" />
-    ) : tc.status === 'completed' ? (
-      <CheckCircle2 size={10} className="text-green-400 shrink-0" />
-    ) : (
-      <XCircle size={10} className="text-red-400 shrink-0" />
-    );
-  const outputStr =
-    tc.error != null
-      ? String(tc.error)
-      : tc.output != null
-        ? typeof tc.output === 'string'
-          ? tc.output
-          : JSON.stringify(tc.output, null, 2)
-        : '';
-  const hasDetail = (tc.input && Object.keys(tc.input).length > 0) || outputStr;
-  return (
-    <div className="mt-1.5 rounded-lg border border-white/10 bg-white/5 overflow-hidden">
-      <button
-        type="button"
-        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-white/5 transition-colors"
-        onClick={() => hasDetail && setExpanded((e) => !e)}
-      >
-        {hasDetail ? (
-          expanded ? (
-            <ChevronDown size={10} className="text-desktop-muted shrink-0" />
-          ) : (
-            <ChevronRight size={10} className="text-desktop-muted shrink-0" />
-          )
-        ) : (
-          <span className="w-[10px]" />
-        )}
-        <Wrench size={10} className="text-desktop-muted shrink-0" />
-        {statusIcon}
-        <span className="text-[10px] text-desktop-muted truncate flex-1">
-          {toolDisplayName}
-          {tc.duration != null && tc.status !== 'running' && (
-            <span className="text-desktop-muted/60 ml-1">({tc.duration}ms)</span>
-          )}
-        </span>
-      </button>
-      {expanded && hasDetail && (
-        <div className="px-2.5 py-1.5 text-[10px] text-desktop-muted/80 border-t border-white/5 space-y-1 max-h-32 overflow-auto">
-          {tc.input && Object.keys(tc.input).length > 0 && (
-            <div>
-              <span className="text-desktop-muted/60">输入:</span>
-              <pre className="mt-0.5 whitespace-pre-wrap break-words font-mono">
-                {JSON.stringify(tc.input, null, 2)}
-              </pre>
-            </div>
-          )}
-          {outputStr && (
-            <div>
-              <span className="text-desktop-muted/60">{tc.error ? '错误:' : '输出:'}</span>
-              <pre className="mt-0.5 whitespace-pre-wrap break-words font-mono text-desktop-text/90">
-                {outputStr.length > 500 ? outputStr.slice(0, 500) + '...' : outputStr}
-              </pre>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
+  return <SharedToolCallBlock compact tc={tc} />;
 }
 
 export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) {
@@ -265,6 +204,64 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
   type DoneLogEntry = { at: number; summary: string; schedule?: string; title?: string; action?: string };
   const [doneLog, setDoneLog] = useState<{ oneTime: DoneLogEntry[]; scheduled: DoneLogEntry[] }>({ oneTime: [], scheduled: [] });
   const [doneLogOpen, setDoneLogOpen] = useState(false);
+
+  // X-2050 认知操作系统控制台状态
+  const [activeTab, setActiveTab] = useState<X2050ConsoleTab>('intent');
+  const [x2050Overview, setX2050Overview] = useState<X2050Overview | null>(null);
+  const [x2050Loading, setX2050Loading] = useState(false);
+  const [x2050Error, setX2050Error] = useState<string | null>(null);
+  const [pendingSimGoal, setPendingSimGoal] = useState<string | undefined>(undefined);
+
+  const loadX2050Overview = useCallback(async (silent = false) => {
+    if (!silent) setX2050Loading(true);
+    try {
+      const data = await api.x2050GetOverview();
+      setX2050Overview(data);
+      setX2050Error(null);
+    } catch (e) {
+      if (!silent) setX2050Error(e instanceof Error ? e.message : '加载 X-2050 认知状态失败');
+    } finally {
+      if (!silent) setX2050Loading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadX2050Overview(true);
+    const onUpdated = () => {
+      void loadX2050Overview(true);
+    };
+    window.addEventListener('x:x2050-updated', onUpdated);
+    return () => window.removeEventListener('x:x2050-updated', onUpdated);
+  }, [loadX2050Overview]);
+
+  const hasOverviewRef = useRef(false);
+  hasOverviewRef.current = x2050Overview !== null;
+
+  useEffect(() => {
+    if (activeTab !== 'intent') {
+      void loadX2050Overview(hasOverviewRef.current);
+    }
+  }, [activeTab, loadX2050Overview]);
+
+  const handleHandoffToChat = useCallback((promptText: string) => {
+    setActiveTab('intent');
+    setInput(promptText);
+    window.setTimeout(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.style.height = 'auto';
+        el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+      }
+    }, 60);
+  }, [setInput]);
+
+  const handleForesightCurrentInput = useCallback(() => {
+    const goal = input.trim();
+    if (!goal) return;
+    setPendingSimGoal(goal);
+    setActiveTab('world');
+  }, [input]);
 
   useEffect(() => {
     if (!notificationPanelOpen) return;
@@ -573,7 +570,9 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
         },
         {
           signal: controller.signal,
-          onRunStarted: (run) => { if (sendEpoch !== sessionRequestRef.current) return; activeRunIdRef.current = run.runId; chatRun.track(run); },
+          onPlan: chatRun.onPlan,
+          onRunStarted: (run) => { if (sendEpoch !== sessionRequestRef.current) return; activeRunIdRef.current = run.runId; chatRun.track(run);
+            setMessages(prev => prev.map(item => item.id === replyId ? { ...item, runId: run.runId } : item)); },
           onContentChunk: (chunk) => {
             useDigitalHumanStore.getState().setActivity('speaking', 1400);
             setMessages((prev) => {
@@ -716,8 +715,23 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <span className="font-medium">X 主脑</span>
-          <span className="text-xs text-desktop-muted ml-1 block truncate">电脑是 X 的身体；与你平等对话并持续自主运行</span>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-medium">X 主脑</span>
+            <span className="rounded-full border border-cyan-400/35 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-200">
+              X-2050
+            </span>
+            {x2050Overview && (
+              <>
+                <span className="rounded-full border border-violet-400/35 bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-200">
+                  Gen {x2050Overview.worldState.evolutionGeneration}
+                </span>
+                <span className="hidden md:inline-flex rounded-full border border-emerald-400/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                  信任 {x2050Overview.worldState.trustIndex}%
+                </span>
+              </>
+            )}
+          </div>
+          <span className="text-xs text-desktop-muted block truncate">认知操作系统 · 平行推演、因果记忆、受控自进化与意图契约</span>
           {schedulerStatus != null && (
             <span className="text-xs text-desktop-muted mt-0.5 block truncate" title="定时任务状态，便于确认是否正常">
               {schedulerStatus.running
@@ -831,6 +845,133 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
         <LivingAIStatusPanel />
       </header>
 
+      {/* X-2050 五维认知导航栏 */}
+      <nav className="shrink-0 flex items-center gap-1 px-3 py-1.5 border-b border-desktop-border bg-desktop-surface/40 overflow-x-auto">
+        {(
+          [
+            { id: 'intent' as const, label: '意图中枢', icon: Brain, badge: null, tone: 'bg-desktop-highlight/20 text-desktop-text border-desktop-highlight/40' },
+            {
+              id: 'world' as const,
+              label: '世界推演',
+              icon: GitBranch,
+              badge: x2050Overview
+                ? x2050Overview.worldState.riskSignals.length > 0
+                  ? `${x2050Overview.worldState.riskSignals.length} 预警`
+                  : `${x2050Overview.anticipations.filter((a) => a.status === 'active').length}`
+                : null,
+              tone: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/40',
+            },
+            {
+              id: 'causal' as const,
+              label: '因果图谱',
+              icon: Network,
+              badge: x2050Overview ? `${x2050Overview.causalGraph.nodes.length}` : null,
+              tone: 'bg-amber-500/20 text-amber-200 border-amber-400/40',
+            },
+            {
+              id: 'evolution' as const,
+              label: '自我演化',
+              icon: Dna,
+              badge: x2050Overview ? `Gen ${x2050Overview.evolution.currentGeneration}` : null,
+              tone: 'bg-violet-500/20 text-violet-200 border-violet-400/40',
+            },
+            {
+              id: 'contracts' as const,
+              label: '意图契约',
+              icon: Shield,
+              badge: x2050Overview ? `${x2050Overview.contracts.contracts.filter((c) => c.active).length}` : null,
+              tone: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40',
+            },
+          ]
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium flex items-center gap-1.5 border transition-colors shrink-0 ${
+                active
+                  ? tab.tone
+                  : 'border-transparent text-desktop-muted hover:text-desktop-text hover:bg-white/5'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{tab.label}</span>
+              {tab.badge && (
+                <span className="rounded-full bg-black/30 px-1.5 py-0.2 text-[10px] leading-4">
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+        {activeTab !== 'intent' && (
+          <button
+            type="button"
+            onClick={() => void loadX2050Overview(false)}
+            disabled={x2050Loading}
+            className="ml-auto rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 px-2 py-1 text-[11px] text-desktop-muted hover:text-desktop-text flex items-center gap-1 shrink-0"
+            title="刷新 X-2050 态势"
+          >
+            <RefreshCw className={`w-3 h-3 ${x2050Loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">刷新</span>
+          </button>
+        )}
+      </nav>
+
+      {activeTab !== 'intent' ? (
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {x2050Loading && !x2050Overview ? (
+            <div className="flex-1 flex items-center justify-center gap-2 text-xs text-desktop-muted">
+              <Loader2 className="w-4 h-4 animate-spin text-cyan-300" />
+              正在加载 X-2050 认知操作系统态势…
+            </div>
+          ) : x2050Error && !x2050Overview ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-2 text-xs text-rose-300 px-4">
+              <p>{x2050Error}</p>
+              <button
+                type="button"
+                onClick={() => void loadX2050Overview(false)}
+                className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-desktop-text hover:bg-white/10"
+              >
+                重试
+              </button>
+            </div>
+          ) : x2050Overview ? (
+            <>
+              {activeTab === 'world' && (
+                <X2050WorldForesightView
+                  overview={x2050Overview}
+                  onMutated={() => loadX2050Overview(true)}
+                  onHandoffToChat={handleHandoffToChat}
+                  initialSimGoal={pendingSimGoal}
+                  onConsumeInitialSimGoal={() => setPendingSimGoal(undefined)}
+                />
+              )}
+              {activeTab === 'causal' && (
+                <X2050CausalGraphView
+                  graph={x2050Overview.causalGraph}
+                  onMutated={() => loadX2050Overview(true)}
+                />
+              )}
+              {activeTab === 'evolution' && (
+                <X2050EvolutionLabView
+                  evolution={x2050Overview.evolution}
+                  onMutated={() => loadX2050Overview(true)}
+                />
+              )}
+              {activeTab === 'contracts' && (
+                <X2050ContractsView
+                  contractsState={x2050Overview.contracts}
+                  onMutated={() => loadX2050Overview(true)}
+                />
+              )}
+            </>
+          ) : null}
+        </div>
+      ) : (
       <div className="flex-1 flex flex-col sm:flex-row min-h-0 overflow-hidden">
         {/* 左侧：仅对话记录 */}
         <aside className="w-full sm:w-48 shrink-0 border-b sm:border-b-0 sm:border-r border-desktop-border flex flex-col bg-desktop-surface/30 overflow-hidden max-h-[35%] sm:max-h-none">
@@ -974,14 +1115,11 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
                       : 'bg-white/5 text-desktop-text/90 border border-white/5'
                   }`}
                 >
-                  {m.role === 'assistant' && ((m.toolCalls && m.toolCalls.length > 0) || (loading && messages[messages.length - 1]?.id === m.id)) && (
-                    <div className="mb-1">
-                      <AgentActivityPanel
-                        toolCalls={m.toolCalls}
-                        thinking={loading && messages[messages.length - 1]?.id === m.id && !m.content}
-                        compact
-                      />
-                    </div>
+                  {m.role === 'assistant' && (
+                    <ExecutionProgress calls={m.toolCalls}
+                      run={chatRun.runs.find(run => run.id === m.runId || run.assistantMessageId === m.id)}
+                      running={Boolean((loading || chatRun.isRunning) && messages[messages.length - 1]?.id === m.id)}
+                      render={tc => <ToolCallBlock key={tc.id} tc={tc} />} />
                   )}
                   {(m.content || (m.role === 'assistant' && loading && messages[messages.length - 1]?.id === m.id)) && (
                     <div className={m.toolCalls?.length ? 'mt-2' : ''}>
@@ -1081,6 +1219,17 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
                 rows={1}
                 disabled={loading || sessionLoading}
               />
+              {!(loading || chatRun.isRunning) && input.trim() && (
+                <button
+                  type="button"
+                  onClick={handleForesightCurrentInput}
+                  title="先在世界模型沙盒中推演 3 条平行路径与因果冲突，再决定是否执行"
+                  className="px-2 py-1.5 rounded-lg border border-cyan-400/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[11px] font-medium flex items-center gap-1 shrink-0 mb-0.5 transition-colors"
+                >
+                  <GitBranch size={12} />
+                  <span className="hidden sm:inline">先推演</span>
+                </button>
+              )}
               {(loading || chatRun.isRunning) ? <button type="button" onClick={() => void stopRun()} disabled={chatRun.run?.status === 'stopping'} title="停止执行" className="p-2 rounded-lg bg-red-500/15 text-red-400"><Square size={14} /></button> : <button
                 type="button"
                 onClick={handleSend}
@@ -1097,6 +1246,7 @@ export function XApp({ metadata }: { metadata?: Record<string, unknown> } = {}) 
           </div>
         </section>
       </div>
+      )}
     </div>
   );
 }

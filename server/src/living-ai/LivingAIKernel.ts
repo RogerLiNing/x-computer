@@ -68,6 +68,7 @@ export interface LivingAIKernelOptions {
   tickIntervalMs?: number;
   cancelCycles?:(userId:string)=>Promise<void>;
   resumeCycle?:(userId:string,sourceId:string,revision:string,signal:AbortSignal)=>Promise<{content:string}|undefined>;
+  onCycleComplete?: (userId: string, episode: LivingAIEpisode, state: LivingAIState) => void | Promise<void>;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -280,10 +281,12 @@ export class LivingAIKernel {
   private readonly cycleOwnership?:RunOwnershipStore;
   private ownershipReady?:Promise<void>;
   private readonly resumeCycle?:LivingAIKernelOptions['resumeCycle'];
+  private onCycleComplete?: LivingAIKernelOptions['onCycleComplete'];
 
   constructor(options: LivingAIKernelOptions) {
     this.db = options.db;this.controls=new LivingAIControlStore(options.db);this.cancelCycles=options.cancelCycles??(async()=>{});
     this.resumeCycle=options.resumeCycle;
+    this.onCycleComplete = options.onCycleComplete;
     if(typeof options.db.getDialect==='function'&&typeof options.db.run==='function'&&typeof options.db.queryOne==='function')this.cycleOwnership=new RunOwnershipStore(options.db);
     this.orchestrator = options.orchestrator;
     this.getLLMConfig = options.getLLMConfig;
@@ -310,6 +313,10 @@ export class LivingAIKernel {
     clearInterval(this.timer);
     this.timer = null;
     serverLogger.info('living-ai', '持续生命循环已停止');
+  }
+
+  setOnCycleComplete(handler: LivingAIKernelOptions['onCycleComplete']): void {
+    this.onCycleComplete = handler;
   }
 
   async getStatus(userId: string): Promise<LivingAIStatus> {
@@ -850,6 +857,9 @@ ${JSON.stringify(state.episodes.slice(-5), null, 2)}
       catch(error){
         if(controller.signal.aborted||error instanceof RunOwnershipLostError||error instanceof Error&&error.name==='AbortError')throw error;
         serverLogger.warn('living-ai','结果已保存，通知待补投');
+      }
+      if (this.onCycleComplete) {
+        Promise.resolve(this.onCycleComplete(userId, episode, state)).catch(() => {});
       }
       return this.getStatus(userId);
   }

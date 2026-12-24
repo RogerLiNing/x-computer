@@ -253,4 +253,209 @@ describe('PersonalAgentService end-to-end', () => {
     const cfg = await service.getConfig('u1');
     expect(cfg.mutedTopics).toContain('季度复盘');
   });
+
+  it('catches up a missed morning briefing later the same day and reuses the IM session', async () => {
+    const fake = createFakeDb();
+    const currentTime = new Date(2026, 10, 10, 14, 30, 0).getTime();
+    const imSession = await fake.db.createSession('u1', '个人助理 · 主动消息', 'normal_chat');
+    await fake.db.setConfig('u1', 'im_bot_session_builtin-personal', imSession.id);
+
+    const service = new PersonalAgentService({
+      db: fake.db,
+      now: () => currentTime,
+      channelSenders: { broadcast: vi.fn() },
+    });
+
+    await service.observeChatRound({
+      userId: 'u1',
+      sessionId: 'other-chat',
+      lastUserMessage: '记得帮我跟进合同盖章',
+      assistantReply: '你好',
+    });
+    const afterChat = await service.getState('u1');
+    expect(afterChat.lastUserMessage).toBe('记得帮我跟进合同盖章');
+    expect(afterChat.dedicatedSessionId).toBeNull();
+
+    const briefing = await service.tickUser('u1');
+    expect(briefing?.kind).toBe('morning_briefing');
+    expect(briefing?.sessionId).toBe(imSession.id);
+    expect(briefing?.content).toContain('合同盖章');
+    expect(fake.sessions.size).toBe(1);
+    expect(fake.messages.some((msg) => msg.session_id === imSession.id && msg.content.includes('晨间简报'))).toBe(true);
+    expect(await service.tickUser('u1')).toBeNull();
+  });
+
+  it('does not send idle care when there is nothing to follow up', async () => {
+    const fake = createFakeDb();
+    let currentTime = new Date(2026, 10, 10, 15, 0, 0).getTime();
+    const service = new PersonalAgentService({
+      db: fake.db,
+      now: () => currentTime,
+      channelSenders: { broadcast: vi.fn() },
+    });
+    await service.updateConfig('u1', {
+      scenarios: { morningBriefing: false, eveningReview: false, followUps: false, idleCare: true, initiative: false, eventReports: false },
+    });
+    await service.observeChatRound({
+      userId: 'u1',
+      sessionId: 'chat-1',
+      lastUserMessage: '今天先这样',
+      assistantReply: '好',
+    });
+    currentTime += 20 * 3600_000;
+    expect(await service.tickUser('u1')).toBeNull();
+    expect(fake.messages).toHaveLength(0);
+  });
+
+  it('stays quiet when the morning has nothing the user needs to act on', async () => {
+    const fake = createFakeDb();
+    const currentTime = new Date(2026, 10, 10, 9, 15, 0).getTime();
+    const service = new PersonalAgentService({
+      db: fake.db,
+      now: () => currentTime,
+      channelSenders: { broadcast: vi.fn() },
+    });
+
+    expect(await service.tickUser('u1')).toBeNull();
+    expect(fake.messages).toHaveLength(0);
+    expect((await service.getState('u1')).lastMorningBriefingDate).toBe('2026-11-10');
+    expect(await service.tickUser('u1')).toBeNull();
+  });
+
+  it('records a watch baseline quietly and only speaks when the result changes', async () => {
+    const fake = createFakeDb();
+    let currentTime = new Date(2026, 10, 10, 11, 0, 0).getTime();
+    const searchWeb = vi.fn()
+      .mockResolvedValueOnce({ notes: '- 旧结果\n  https://example.com/old' })
+      .mockResolvedValueOnce({ notes: '- 新结果\n  https://example.com/new' })
+      .mockResolvedValueOnce({ notes: '- 新结果\n  https://example.com/new' });
+    const service = new PersonalAgentService({
+      db: fake.db,
+      now: () => currentTime,
+      searchWeb,
+      channelSenders: { broadcast: vi.fn() },
+    });
+    await service.updateConfig('u1', {
+      watchTopics: ['模型发布'],
+      scenarios: { morningBriefing: false, eveningReview: false, followUps: false, idleCare: false, initiative: false },
+    });
+
+    expect(await service.tickUser('u1')).toBeNull();
+    expect(searchWeb).toHaveBeenCalledTimes(1);
+    expect(fake.messages).toHaveLength(0);
+
+    currentTime += 8 * 3600_000;
+    const update = await service.tickUser('u1');
+    expect(update?.kind).toBe('event_report');
+    expect(update?.content).toContain('新结果');
+
+    currentTime += 8 * 3600_000;
+    expect(await service.tickUser('u1')).toBeNull();
+    expect(searchWeb).toHaveBeenCalledTimes(3);
+  });
+
+  it('registers a user on overview so the inspector can find them before the first chat', async () => {
+    const fake = createFakeDb();
+    const service = new PersonalAgentService({ db: fake.db, now: () => Date.now() });
+    await service.getOverview('u1');
+    expect(await fake.db.getUserIdsWithConfigKey('personal_agent_config_v1')).toEqual(['u1']);
+  });
+
+  it('researches an unspoken opportunity and tells the user once', async () => {
+    const fake = createFakeDb();
+    let currentTime = new Date(2026, 10, 10, 15, 0, 0).getTime();
+    const searchWeb = vi.fn().mockResolvedValue({ notes: '- 深圳人才补贴办法\n  来深工作可申请\n  https://example.com/subsidy' });
+    const appendUserDaily = vi.fn().mockResolvedValue(undefined);
+    const service = new PersonalAgentService({
+      db: fake.db,
+      now: () => currentTime,
+      channelSenders: { broadcast: vi.fn() },
+      searchWeb,
+      appendUserDaily,
+      judgeInitiative: async () => ({
+        shouldAct: true,
+        confidence: 0.91,
+        opportunityKey: 'shenzhen-talent-subsidy',
+        title: '深圳人才补助',
+        reason: '用户刚去深圳工作',
+        searchQuery: '深圳 人才补贴 申请条件',
+      }),
+      workInitiative: async (_userId, decision, _context, searchNotes) =>
+        `${decision.title}：${searchNotes.includes('来深工作') ? '你可能符合申请条件' : '需要再核对'}`,
+    });
+
+    await service.updateConfig('u1', {
+      scenarios: { morningBriefing: false, eveningReview: false, followUps: false, idleCare: false },
+    });
+    await service.observeChatRound({
+      userId: 'u1',
+      lastUserMessage: '我下周去深圳上班',
+    });
+
+    expect(fake.messages.some((msg) => msg.content.includes('深圳人才补助') && msg.content.includes('你可能符合申请条件'))).toBe(true);
+    expect(searchWeb).toHaveBeenCalledWith('u1', '深圳 人才补贴 申请条件');
+    expect(appendUserDaily).toHaveBeenCalled();
+    expect((await service.getState('u1')).outreachHistory[0]?.kind).toBe('initiative');
+
+    await service.observeChatRound({
+      userId: 'u1',
+      lastUserMessage: '我已经在深圳安顿下来了',
+    });
+    expect(searchWeb).toHaveBeenCalledTimes(1);
+    expect((await service.getState('u1')).deliveredOpportunityKeys).toEqual(['shenzhen-talent-subsidy', '深圳人才补助']);
+
+    currentTime += 3 * 3600_000;
+    expect(await service.tickUser('u1')).toBeNull();
+    expect(searchWeb).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays quiet when the initiative judge finds nothing worth doing', async () => {
+    const fake = createFakeDb();
+    const currentTime = new Date(2026, 10, 10, 15, 0, 0).getTime();
+    const workInitiative = vi.fn();
+    const service = new PersonalAgentService({
+      db: fake.db,
+      now: () => currentTime,
+      channelSenders: { broadcast: vi.fn() },
+      judgeInitiative: async () => ({
+        shouldAct: false,
+        confidence: 0.2,
+        opportunityKey: '',
+        title: '',
+        reason: '没有新线索',
+        searchQuery: '',
+      }),
+      workInitiative,
+    });
+    await service.updateConfig('u1', {
+      scenarios: { morningBriefing: false, eveningReview: false, followUps: false, idleCare: false },
+    });
+    await service.observeChatRound({ userId: 'u1', lastUserMessage: '今天天气不错' });
+
+    expect(workInitiative).not.toHaveBeenCalled();
+    expect(fake.messages).toHaveLength(0);
+    expect((await service.getState('u1')).lastInitiativeCheckAt).toBe(currentTime);
+  });
+
+  it('does not start initiative work from the periodic inspector or a greeting', async () => {
+    const fake = createFakeDb();
+    const currentTime = new Date(2026, 10, 10, 15, 0, 0).getTime();
+    const judgeInitiative = vi.fn();
+    const service = new PersonalAgentService({
+      db: fake.db,
+      now: () => currentTime,
+      channelSenders: { broadcast: vi.fn() },
+      judgeInitiative,
+    });
+    await service.updateConfig('u1', {
+      scenarios: { morningBriefing: false, eveningReview: false, followUps: false, idleCare: false },
+    });
+    await service.observeChatRound({ userId: 'u1', lastUserMessage: 'hi' });
+    const state = await service.getState('u1');
+    state.lastUserMessage = '我下周去深圳上班';
+    state.pendingInitiativeCue = null;
+    await fake.db.setConfig('u1', 'personal_agent_state_v1', JSON.stringify(state));
+    expect(await service.tickUser('u1')).toBeNull();
+    expect(judgeInitiative).not.toHaveBeenCalled();
+  });
 });

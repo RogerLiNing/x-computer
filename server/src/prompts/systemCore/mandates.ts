@@ -41,8 +41,10 @@ export const SCHEDULED_RUN_MANDATE = `
 - **记录与进化**：完成重要事项后请调用 **x.record_done** 记录摘要。一次性事项不传 scheduled；**定时/周期任务**传 **scheduled: true**，并尽量传结构化字段便于解析展示：**schedule**（如「每晚20点」）、**title**（如「叶酸提醒」）、**action**（如「发送邮件给用户」）；summary 仍必填为一句话概述。先看清单再行动。`;
 
 /** 按需加载模式下的能力说明（极简，减少 token） */
-export const CAPABILITIES_ON_DEMAND = `你当前有 web_search（直接可用）、capability.search、capability.load 三个工具：
+export const CAPABILITIES_ON_DEMAND = `你当前有 web_search（直接可用）、capability.search、capability.load、skill.load、context.recall 等基础工具：
 - **联网搜索**：直接调用 **web_search(query)**，无需加载。
 - **搜索/加载工具**：先调用 **capability.search(query)** 搜索工具，再用 **capability.load(names)** 加载。
+- **Skill**：名称和简述见「Skills」列表。任务匹配某条时，直接调用 **skill.load(name)** 读取完整说明，不要先 capability.load。
+- **超长工具结果**：回执里若出现 spilled 和 path，完整内容在沙箱文件中。需要细节时调用 **context.recall(path)**，可用 offset、limit 分段读取。
 系统可能根据当前场景预载少量核心工具；应以本轮实际提供的工具列表为准，已提供的工具可直接调用。
 已加载的工具会持续可用直到对话结束。`;

@@ -400,6 +400,29 @@ export async function callLLMGenerateImage(
   }
 
   const refs = referenceImageUrls?.filter((u) => typeof u === 'string' && u.length > 0) ?? [];
+  if (effectiveBase === 'https://openrouter.ai/api/v1' && (refs.length || modelId.startsWith('qwen/qwen-image-'))) {
+    const res = await modelFetch(effectiveBase + '/images', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      signal: signal ?? AbortSignal.timeout(150000),
+      body: JSON.stringify({
+        model: modelId, prompt: lastUser.content, n: 1, response_format: 'b64_json',
+        ...(refs.length ? { input_references: refs.map(url => ({ type: 'image_url', image_url: { url } })) } : {}),
+      }),
+    });
+    if (!res.ok) throw new Error('图片服务请求失败，HTTP ' + res.status);
+    const result = await res.json() as { data?: Array<{ b64_json?: string }> };
+    const encoded = result.data?.[0]?.b64_json;
+    if (!encoded || typeof encoded !== 'string' || encoded.length > 24 * 1024 * 1024) {
+      throw new Error('图片服务未返回有效图片');
+    }
+    const bytes = Buffer.from(encoded, 'base64');
+    const mime = bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ? 'image/png'
+      : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 ? 'image/jpeg'
+      : bytes.toString('ascii',0,4)==='RIFF' && bytes.toString('ascii',8,12)==='WEBP' ? 'image/webp' : '';
+    if (!mime) throw new Error('图片服务返回了无效格式');
+    return {content:'',images:['data:' + mime + ';base64,' + encoded]};
+  }
   if (effectiveBase.includes('dashscope.aliyuncs.com')) {
     if (refs.length >= 1 && refs.length <= 3) {
       return callDashScopeImageEdit({
@@ -433,6 +456,7 @@ export async function callLLMGenerateImage(
     });
   }
 
+  if (refs.length) throw new Error('当前图片服务不支持参考图编辑');
   return callOpenAICompatibleGenerateImage({
     effectiveBase,
     modelId,
@@ -810,25 +834,10 @@ async function callOpenAICompatible(opts: {
   }
   noteUsage(providerId, modelId, data?.usage);
 
-  let content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string') {
-    // 尝试从 reasoning_content 获取（某些模型）
-    const reasoningContent = data?.choices?.[0]?.message?.reasoning_content;
-    if (typeof reasoningContent === 'string' && reasoningContent.trim()) {
-      content = reasoningContent;
-    } else {
-      // 记录详细错误信息用于调试
-      serverLogger.error(
-        'chatService/callOpenAICompatible',
-        '模型返回格式异常',
-        `modelId=${modelId} response=${JSON.stringify(data).substring(0, 500)}`
-      );
-      throw new Error('模型未返回有效回复，请检查模型配置和 Base URL');
-    }
-  }
-  // 兼容不支持 reasoning_split 的模型，去除掉掉 <think>标签
-  content = stripThinkTags(content);
-  return content;
+  const content = data?.choices?.[0]?.message?.content;
+  // Reasoning-only responses have no user-facing answer. Never return or log the draft.
+  if (typeof content !== 'string') throw new Error('模型未返回有效回复，请检查模型配置和 Base URL');
+  return stripThinkTags(content);
 }
 
 async function callOpenAICompatibleWithTools(opts: {

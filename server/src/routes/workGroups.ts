@@ -1,3 +1,4 @@
+import type { QQSupervisor } from '../im-groups/QQSupervisor.js';
 /**
  * 主脑拉群协作 REST API：
  * - GET    /api/im/groups
@@ -16,7 +17,7 @@ function getUserId(req: Request): string | null {
   return uid;
 }
 
-export function createWorkGroupsRouter(service: WorkGroupService): Router {
+export function createWorkGroupsRouter(service: WorkGroupService, qq?: QQSupervisor): Router {
   const router = Router();
 
   router.get('/', async (req: Request, res: Response) => {
@@ -55,6 +56,23 @@ export function createWorkGroupsRouter(service: WorkGroupService): Router {
       return res.status(201).json({ group });
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : '拉群失败' });
+    }
+  });
+
+  router.post('/:id/qq', async (req: Request, res: Response) => {
+    const uid = getUserId(req);
+    if (!uid) return res.status(401).json({ error: '请先登录' });
+    if (!qq) return res.status(503).json({ error: 'QQ 渠道未启用' });
+    const id = String(req.params.id);
+    res.set('Cache-Control', 'no-store');
+    try {
+      if (req.body?.revoke === true) {
+        await qq.revoke(uid, id);
+        return res.json({ revoked: true });
+      }
+      return res.json({ command: await qq.issue(uid, id) });
+    } catch {
+      return res.status(400).json({ error: '无法更新绑定，请检查项目群。' });
     }
   });
 

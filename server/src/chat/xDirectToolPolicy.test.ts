@@ -16,6 +16,11 @@ describe('resolveInitialLoadedTools', () => {
     expect(resolveIntentPreloadedTools('把这份笔记存到家庭空间')).toEqual(expect.arrayContaining(['file.write', 'file.list']));
     expect(resolveIntentPreloadedTools('写一首诗')).not.toContain('x.space_list');
   });
+  it('preloads goal and local calendar tools when the user talks about them',()=>{
+    expect(resolveIntentPreloadedTools('把搬家记成持续目标')).toEqual(expect.arrayContaining(['goal.list','goal.upsert']));
+    expect(resolveIntentPreloadedTools('看看我明天的日程')).toEqual(expect.arrayContaining(['calendar.list','calendar.create']));
+    expect(resolveIntentPreloadedTools('讲个故事')).not.toContain('goal.list');
+  });
   it('preloads the pure reminder tool for reminder requests',()=>{
     expect(resolveInitialLoadedTools('normal_chat',undefined,'一分钟后提醒我整理书包')).toContain('x.schedule_reminder');expect(resolveIntentPreloadedTools('讲个故事')).not.toContain('x.schedule_reminder');
   });
@@ -137,4 +142,10 @@ describe('natural-language channel send discovery', () => {
     expect(resolveIntentPreloadedTools('解释 WhatsApp 和 Slack 是什么')).toEqual([]);
     expect(resolveIntentPreloadedTools('调用 x.send_whatsapp 发送 WhatsApp 消息')).toEqual(['x.send_whatsapp']);
   });
+});
+
+it('loads mailbox settings and inbox tools separately', () => {
+  expect(resolveIntentPreloadedTools('更新QQ邮箱配置')).toEqual(expect.arrayContaining(['x.set_email_config','x.set_email_imap_config']));
+  expect(resolveIntentPreloadedTools('查一下收件箱')).toContain('x.check_email');
+  expect(resolveIntentPreloadedTools('查一下收件箱')).not.toContain('x.set_email_config');
 });

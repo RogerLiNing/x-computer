@@ -7,4 +7,3 @@ export * from './MarkdownContent';
 export * from './MarkdownWithThink';
 export * from './MultiRenderer';
 export * from './ActionCard';
-export * from './AgentActivityPanel';

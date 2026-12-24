@@ -5,7 +5,7 @@ export const INTENT_MAX_LENGTH = 4000;
 const SENTENCE_MIN_LENGTH = 8;
 const TAG_FILTER_PREFIX = '#';
 
-export type IntentDelivery = 'wait' | 'draft' | 'new-session' | 'send';
+export type IntentDelivery = 'wait' | 'draft' | 'send';
 
 export interface IntentDeliveryState {
   /** 会话列表或上次会话仍在恢复。 */
@@ -32,11 +32,11 @@ export function shouldLeadWithIntent(query: string, matchCount: number): boolean
 }
 
 /**
- * 交办总是进入新对话，避免混进无关上下文；
- * 助手忙时不打断，只留成草稿。
+ * 交办接着当前对话说，让助手按同一个人继续处理。
+ * 助手忙时不打断，只留成草稿。需要分开的事项，由用户自己开始新对话。
  */
 export function decideIntentDelivery(state: IntentDeliveryState): IntentDelivery {
   if (state.busy) return 'draft';
   if (state.sessionLoading) return 'wait';
-  return state.hasSession ? 'new-session' : 'send';
+  return 'send';
 }

@@ -27,6 +27,7 @@ interface SearchResult {
   title: string;
   url: string;
   snippet: string;
+  date?: string;
 }
 
 interface SearchResponse {
@@ -40,6 +41,7 @@ interface SearchResponse {
 // Serper.dev — simple Google results
 async function searchSerper(query: string, apiKey: string, numResults: number): Promise<SearchResult[]> {
   const res = await fetch('https://google.serper.dev/search', {
+    signal: AbortSignal.timeout(12000),
     method: 'POST',
     headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json' },
     body: JSON.stringify({ q: query, num: numResults }),
@@ -56,6 +58,7 @@ async function searchSerper(query: string, apiKey: string, numResults: number): 
 // Perplexity Sonar
 async function searchPerplexity(query: string, apiKey: string, numResults: number): Promise<SearchResult[]> {
   const res = await fetch('https://api.perplexity.ai/chat/completions', {
+    signal: AbortSignal.timeout(12000),
     method: 'POST',
     headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -80,6 +83,7 @@ async function searchPerplexity(query: string, apiKey: string, numResults: numbe
 async function searchMiniMax(query: string, apiKey: string, numResults: number): Promise<SearchResult[]> {
   const baseUrl = 'https://api.minimaxi.com';
   const res = await fetch(`${baseUrl}/v1/coding_plan/search`, {
+    signal: AbortSignal.timeout(12000),
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,
@@ -98,6 +102,7 @@ async function searchMiniMax(query: string, apiKey: string, numResults: number):
     title: r.title ?? '',
     url: r.link ?? '',
     snippet: r.snippet ?? '',
+    ...(typeof r.date === 'string' ? { date: r.date } : {}),
   }));
 }
 
@@ -105,6 +110,7 @@ async function searchMiniMax(query: string, apiKey: string, numResults: number):
 async function searchBrave(query: string, apiKey: string, numResults: number): Promise<SearchResult[]> {
   const params = new URLSearchParams({ q: query, count: String(numResults) });
   const res = await fetch(`https://api.search.brave.com/resrv/v1/web/search?${params}`, {
+    signal: AbortSignal.timeout(12000),
     headers: {
       'Accept': 'application/json',
       'X-Subscription-Token': apiKey,
@@ -127,6 +133,7 @@ async function searchBrave(query: string, apiKey: string, numResults: number): P
 async function searchDuckDuckGo(query: string, numResults: number): Promise<SearchResult[]> {
   const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=wt-wt`;
   const res = await fetch(url, {
+    signal: AbortSignal.timeout(12000),
     headers: {
       'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       'Accept': 'text/html',
@@ -185,7 +192,7 @@ export async function webSearch(
           apiKey = apiKey || cfg.apiKey || '';
         }
         // Fallback to llm_config MiniMax API key from user config
-        if (!apiKey) {
+        if (!apiKey && (!provider || provider === 'minimax')) {
           const llmRaw = ctx.getConfig('llm_config');
           if (llmRaw) {
             const llm = JSON.parse(llmRaw) as {
@@ -202,7 +209,7 @@ export async function webSearch(
   }
 
   // Fallback to server-side .x-config.json MiniMax API key
-  if (!apiKey) {
+  if (!apiKey && (!provider || provider === 'minimax')) {
     const serverConfig = loadDefaultConfig();
     const mmx = serverConfig.llm_config?.providers?.find(
       p => p.id === 'Minimax' || p.id === 'minimax'

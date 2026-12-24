@@ -1,3 +1,4 @@
+import { ExecutionProgress } from '@/components/shared/ExecutionProgress';
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {returnedExpertId,openReturnedExpert} from '@/utils/openNotificationLink';
 
@@ -36,7 +37,7 @@ import { ChatRunPanel } from './ChatApp/ChatRunPanel';
 import { QuickActions } from './ChatApp/components/QuickActions';
 import type { Message } from './ChatApp/Message';
 import { DEFAULT_MAX_CHAT_ROUNDS, type AgentOption } from './ChatApp/chatConstants';
-import { ToolCallBlock, MarkdownContent, MarkdownWithThink, MultiRenderer, AgentActivityPanel, type ToolCallRecord } from '@/components/shared';
+import { ToolCallBlock, MarkdownContent, MarkdownWithThink, MultiRenderer, type ToolCallRecord } from '@/components/shared';
 
 interface Props {
   windowId: string;
@@ -235,6 +236,11 @@ function collectSessionDeliverables(messages: Message[]): SessionDeliverable[] {
 
 function getSessionDate(session: ChatSessionItem): Date {
   return new Date(session.updatedAt || session.createdAt);
+}
+
+function formatContextLimit(limit: number): string {
+  if (!Number.isFinite(limit) || limit <= 0) return '?';
+  return limit >= 1000 ? `${Math.round(limit / 1000)}K` : String(limit);
 }
 
 function formatSessionTime(session: ChatSessionItem): string {
@@ -1285,11 +1291,13 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     }
 
     let memoryStr = '';
-    try {
-      const recallRes = await api.memoryRecall({ query: text, days: 2, vectorConfig });
-      memoryStr = recallRes?.content ?? '';
-    } catch {
-      /* 召回失败则继续无记忆对话 */
+    if (vectorConfig) {
+      try {
+        const recallRes = await api.memoryRecall({ query: text, days: 30, vectorConfig });
+        memoryStr = recallRes?.content ?? '';
+      } catch {
+        /* 召回失败则继续，由服务端补召回 */
+      }
     }
     if(signal.aborted){setIsLoading(false);return;}
 
@@ -1640,6 +1648,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
               },
               {
                 signal,
+                onPlan: chatRun.onPlan,
                 onRunStarted: (run) => {
                   if (sendEpoch !== sendEpochRef.current) return;
                   activeRunIdRef.current = run.runId;
@@ -1752,7 +1761,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
     inputRef.current?.focus({ preventScroll: true });
   }, [isSessionLoading, currentSessionId, embeddedInMobile]);
 
-  // 意图入口（启动器）交来的一句话：在新对话里直接开始；助手正忙时只留成草稿。
+  // 意图入口（启动器）交来的一句话：接着当前对话开始；助手正忙时只留成草稿。
   const pendingIntent = useIntentStore((s) => s.pending);
   useEffect(() => {
     if (!pendingIntent) return;
@@ -1762,10 +1771,6 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
       hasSession: currentSessionId !== null,
     });
     if (delivery === 'wait') return;
-    if (delivery === 'new-session') {
-      startNewChat();
-      return;
-    }
     const intent = useIntentStore.getState().take(pendingIntent.id);
     if (!intent) return;
     if (delivery === 'draft') {
@@ -1774,7 +1779,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
       return;
     }
     void sendMessage(intent.text);
-  }, [pendingIntent, isSessionLoading, isLoading, chatRun.isRunning, chatRun.restoring, currentSessionId, startNewChat, setInput, addNotification, sendMessage]);
+  }, [pendingIntent, isSessionLoading, isLoading, chatRun.isRunning, chatRun.restoring, currentSessionId, setInput, addNotification, sendMessage]);
 
   /** 复制消息正文到剪贴板 */
   const copyMessage = useCallback((msg: Message) => {
@@ -1900,11 +1905,13 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
           }
         : undefined;
     let memoryStr = '';
-    try {
-      const recallRes = await api.memoryRecall({ query: prevMsg.content, days: 2, vectorConfig });
-      memoryStr = recallRes?.content ?? '';
-    } catch {
-      /* ignore */
+    if (vectorConfig) {
+      try {
+        const recallRes = await api.memoryRecall({ query: prevMsg.content, days: 30, vectorConfig });
+        memoryStr = recallRes?.content ?? '';
+      } catch {
+        /* 召回失败则继续，由服务端补召回 */
+      }
     }
     const sel = llmConfig?.defaultByModality?.chat;
     const providerId = sel?.providerId ?? llmConfig?.providers?.[0]?.id;
@@ -1959,6 +1966,7 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
         },
         {
           signal,
+          onPlan: chatRun.onPlan,
           onRunStarted: (run) => {
             if (sendEpoch !== sendEpochRef.current) return;
             activeRunIdRef.current = run.runId;
@@ -2584,8 +2592,8 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
                   onClick={() => setContextTreemapOpen(true)}
                 >
                   · {contextStats.estimatedTokens >= 1000
-                    ? `~${Math.round(contextStats.estimatedTokens / 1000)}K / 128K`
-                    : `~${contextStats.estimatedTokens} / 128K`}
+                    ? `~${Math.round(contextStats.estimatedTokens / 1000)}K / ${formatContextLimit(contextStats.modelContextLimit)}`
+                    : `~${contextStats.estimatedTokens} / ${formatContextLimit(contextStats.modelContextLimit)}`}
                 </button>
               )}
               {selectedAgentId && agents.find((a) => a.id === selectedAgentId) && (
@@ -2691,23 +2699,12 @@ export function ChatApp({ windowId, metadata, embeddedInMobile = false }: Props)
                     : 'border-l-2 border-amber-500/30 pl-4 text-gray-200'
               }`}
             >
-              {/* 工具调用：折叠只看汇总和最新一步，展开看完整列表 */}
-              {msg.role === 'assistant' && ((msg.toolCalls && msg.toolCalls.length > 0) || (isLoading && messages[messages.length - 1]?.id === msg.id)) && (
-                <div className="mb-2">
-                  <AgentActivityPanel
-                    toolCalls={msg.toolCalls}
-                    plan={chatRun.runs.find((run) => run.assistantMessageId === msg.id || run.id === msg.runId)?.plan}
-                    thinking={isLoading && messages[messages.length - 1]?.id === msg.id && !msg.content}
-                  />
-                  {showAdvancedTools && msg.toolCalls && msg.toolCalls.length > 0 && (
-                    <details className="mt-1 space-y-1">
-                      <summary className="cursor-pointer py-1 text-[11px] text-gray-500">查看调用详情</summary>
-                      {msg.toolCalls.map((tc) => (
-                        <ToolCallBlock key={tc.id} tc={tc} onAction={(text) => setInput(text)} />
-                      ))}
-                    </details>
-                  )}
-                </div>
+              {/* 工具调用列表：可展开查看详情 */}
+              {msg.role === 'assistant' && (
+                <ExecutionProgress calls={msg.toolCalls}
+                  run={chatRun.runs.find(run => run.id === msg.runId || run.assistantMessageId === msg.id)}
+                  running={Boolean((isLoading || chatRun.isRunning) && messages[messages.length - 1]?.id === msg.id)}
+                  render={tc => <ToolCallBlock compact key={tc.id} tc={tc} onAction={(text) => setInput(text)} />} />
               )}
               {(msg.content || (msg.role === 'assistant' && isLoading && messages[messages.length - 1]?.id === msg.id)) && (
                 <div className={msg.toolCalls?.length ? 'mt-2' : ''}>

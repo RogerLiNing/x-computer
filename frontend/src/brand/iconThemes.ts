@@ -64,6 +64,7 @@ export const APP_ICON_THEMES: Record<string, IconTheme> = {
   spreadsheet: { from: '#059669', to: '#064e3b', glyph: 'table' },
   email: { from: '#2563eb', to: '#1e3a8a', glyph: 'mail' },
   calendar: { from: '#c2410c', to: '#7c2d12', glyph: 'calendar' },
+  now: { from: '#d97706', to: '#7c2d12', glyph: 'activity' },
   settings: { from: '#64748b', to: '#334155', glyph: 'settings' },
   'plugin-manager': { from: '#7c3aed', to: '#4c1d95', glyph: 'puzzle' },
   'digital-human': { from: '#2f9e8f', to: '#0f4c47', glyph: 'bot' },

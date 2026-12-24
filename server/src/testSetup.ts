@@ -8,6 +8,7 @@
  */
 import { resetRateLimitState } from './middleware/chatRateLimit.js';
 import { clearDefaultConfigCache } from './config/defaultConfig.js';
+import { resetSkillDiscoveryState } from './skills/discovery.js';
 import { beforeAll, beforeEach, vi } from 'vitest';
 
 beforeEach(() => {
@@ -18,4 +19,5 @@ beforeEach(() => {
 beforeAll(() => {
   resetRateLimitState();
   clearDefaultConfigCache();
+  resetSkillDiscoveryState();
 });

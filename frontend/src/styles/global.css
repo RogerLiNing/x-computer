@@ -210,6 +210,9 @@ textarea, input {
 
 /* The default chat puts reading and touch targets ahead of compact tool controls. */
 .chat-theme[data-simple="true"] button { min-height: 44px; }
+@media (pointer: fine) {
+  .chat-theme[data-simple="true"] button.tool-activity { min-height: 28px; }
+}
 .chat-theme[data-simple="true"] button:focus-visible,
 .chat-theme[data-simple="true"] textarea:focus-visible { outline: 2px solid #C8A96E; outline-offset: 2px; }
 /* 输入框外框已在 focus-within 时高亮，内层不再重复画框 */

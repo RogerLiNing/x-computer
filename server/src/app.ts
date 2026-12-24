@@ -7,6 +7,7 @@ import { BrowserComputer, assertBrowserAction } from './container/BrowserCompute
 import { createComputerRouter } from './routes/computer.js';
 import express from 'express';
 import cors from 'cors';
+import { collectCorsOrigins, isAllowedCorsOrigin } from './corsOrigins.js';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
@@ -22,11 +23,12 @@ import { setModelUsageSink } from './llm/usage.js';
 import { SandboxFS } from './tooling/SandboxFS.js';
 import { SandboxShell } from './tooling/SandboxShell.js';
 import { UserSandboxManager } from './tooling/UserSandboxManager.js';
+import { TtlFolderSweeper } from './tooling/TtlFolderSweeper.js';
 import { UserContainerManager } from './container/UserContainerManager.js';
 import { MemoryService } from './memory/MemoryService.js';
 import { createDatabase, type AsyncDatabase } from './db/database.js';
 import { MiniAppLogStore } from './miniAppLogStore.js';
-import { setSkillsRoot, setProjectSkillsRoot, setGetSkillsRootForUser } from './skills/discovery.js';
+import { setSkillsRoot, setProjectSkillsRoot, setGetSkillsRootForUser, resolveBuiltinSkillsRoot } from './skills/discovery.js';
 import { createApiRouter } from './routes/api.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createFSRouter } from './routes/fs.js';
@@ -76,7 +78,7 @@ export interface CreateAppOptions {
   workspaceRoot?: string;
   /**
    * 项目内置 skills 路径（仓库 skills/ 目录）。dev 时 workspaceRoot 为临时目录，主工作区 skills 为空，
-   * 需从此处发现 Skill。默认 process.cwd()/skills。
+   * 需从此处发现 Skill。默认 resolveBuiltinSkillsRoot()。
    */
   projectSkillsPath?: string;
   /**
@@ -198,7 +200,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
   // ── Skills 目录使用工作区，确保安装后持久化 ──
   setSkillsRoot(path.join(workspaceRoot, 'skills'));
   // 项目内置 skills（仓库 skills/），dev 时 workspaceRoot 为临时目录，X 需从此发现内置 Skill
-  setProjectSkillsRoot(options.projectSkillsPath ?? path.join(process.cwd(), 'skills'));
+  setProjectSkillsRoot(options.projectSkillsPath ?? resolveBuiltinSkillsRoot());
 
   // ── 数据库（优先级 options > config > env：sqlite 默认，mysql 可选） ──
   const rawDbType = (options.databaseType ?? config.database?.type ?? process.env.DATABASE_TYPE ?? 'sqlite').toString().toLowerCase().trim();
@@ -327,26 +329,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
       finally{if(notice){const id=await notice;if(id)await db.markNotificationRead(id,userId).catch(()=>{});if(waitingNotices.get(userId)===notice)waitingNotices.delete(userId);}}
     };
     orchestrator.registerDynamicTool({
-      name:'plan.write',description:'执行前写下或重写本次任务计划。steps 为 3 到 8 步，每步一句可执行目标。开始其他工具前必须先调用。',domain:['chat','coding','agent','office'],riskLevel:'low',requiredPermissions:[],parameters:[
-        {name:'steps',type:'array',required:true,description:'计划步骤，字符串或 {id,title,status}'},
-      ],
-    },async(input)=>{
-      const { applyPlanWrite } = await import('./chat/agentPlan.js');
-      const plan = applyPlanWrite(input);
-      if (!plan) throw new Error('请提供至少一步计划');
-      return { ok: true, steps: plan.steps };
-    });
-    orchestrator.registerDynamicTool({
-      name:'plan.update',description:'更新计划中某一步的状态。完成一步就标为 done，开始下一步标为 running。',domain:['chat','coding','agent','office'],riskLevel:'low',requiredPermissions:[],parameters:[
-        {name:'id',type:'string',required:false,description:'步骤 id，如 s1'},
-        {name:'title',type:'string',required:false,description:'步骤标题，id 未知时可用'},
-        {name:'status',type:'string',required:true,description:'pending / running / done / skipped'},
-      ],
-    },async(input)=>{
-      if (!input.id && !input.title) throw new Error('请提供步骤 id 或 title');
-      return { ok: true, id: input.id ?? null, title: input.title ?? null, status: input.status ?? 'done' };
-    });
-    orchestrator.registerDynamicTool({
       name:'browser.request_upload',description:'申请向当前网页提供用户工作区中的一份文件；必须先观察并指定文件选择框。工具等待用户明确确认，不会自动上传。用户拒绝后不要重复申请，应等待新指示。文件或页面变化必须重新确认。',domain:['agent','office'],riskLevel:'high',requiredPermissions:['browser','fs.read'],parameters:[
         {name:'path',type:'string',required:true,description:'用户工作区内的真实文件相对路径'},
         {name:'target',type:'number',required:true,description:'观察结果里 type=file 的元素 index'},
@@ -409,6 +391,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
     serverLogger.info('app', '主动心跳未自动启动', `profile=${plugins.profile}`);
   }
 
+  // ── TTL 安全文件夹：到期自动删除进入其中的文件 ──
+  const ttlFolderSweeper = new TtlFolderSweeper(userSandboxManager, 15_000, sandboxFS);
+  if (backgroundAutostartEnabled() && process.env.NODE_ENV !== 'test') {
+    ttlFolderSweeper.start();
+  }
+
   // ── NotificationService ──────────────────────────────────────────
   initNotificationService(db);
 
@@ -437,27 +425,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppResu
 
   const app = express();
   app.locals.sessions = new SessionAuth(db);
-  const corsOrigins = [
-    process.env.FRONTEND_URL,
-    typeof (config as { frontendUrl?: string }).frontendUrl === 'string' ? (config as { frontendUrl?: string }).frontendUrl : undefined,
-    process.env.NODE_ENV === 'production' ? undefined : 'http://localhost:3000',
-    process.env.NODE_ENV === 'production' ? undefined : 'http://127.0.0.1:3000',
-  ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .map((v) => v.replace(/\/$/, ''));
-  const allowedOriginSet = new Set(corsOrigins);
-  app.use(cors({
-    origin(origin, callback) {
-      // 非浏览器 / same-origin 请求无 Origin
-      if (!origin) { callback(null, true); return; }
-      if (allowedOriginSet.size === 0) {
-        // 未配置白名单时：开发放行，生产拒绝带 Origin 的跨域
-        callback(null, process.env.NODE_ENV !== 'production');
-        return;
-      }
-      callback(null, allowedOriginSet.has(origin.replace(/\/$/, '')));
-    },
-    credentials: true,
-  }));
+  const allowedOriginSet = new Set(collectCorsOrigins(
+    process.env,
+    typeof (config as { frontendUrl?: string }).frontendUrl === 'string'
+      ? (config as { frontendUrl?: string }).frontendUrl
+      : undefined,
+  ));
+  app.use((req, res, next) => {
+    cors({
+      origin(origin, callback) {
+        callback(null, isAllowedCorsOrigin(origin, req.headers.host, allowedOriginSet));
+      },
+      credentials: true,
+    })(req, res, next);
+  });
   // Stripe webhook：公开路径 + raw body，必须在通用 /webhook text 与 express.json / userContext 之前
   if (stripeService) {
     app.post('/webhook/stripe', express.raw({ type: 'application/json', limit: '1mb' }), async (req, res) => {

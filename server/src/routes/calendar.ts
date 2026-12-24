@@ -1,21 +1,14 @@
 /**
- * 日历事件路由：/api/calendar/events
- *
- * - GET    /api/calendar/events             → 列出事件（支持 year/month 过滤）
- * - POST   /api/calendar/events             → 创建事件
- * - GET    /api/calendar/events/:id         → 获取单个事件
- * - PUT    /api/calendar/events/:id         → 更新事件
- * - DELETE /api/calendar/events/:id         → 删除事件
+ * 日历事件路由。日历应用请求 /api/calendar/events；/api/calendar 仍可列出事件。
  */
 
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import type { AppDatabase } from '../db/database.js';
 
 export function createCalendarRouter(db: AppDatabase): Router {
   const router = Router();
 
-  // List events
-  router.get('/', async (req, res) => {
+  const listEvents = async (req: Request, res: Response) => {
     const userId = req.userId;
     await db.ensureUser(userId);
     const year = req.query.year != null ? parseInt(req.query.year as string, 10) : undefined;
@@ -26,10 +19,9 @@ export function createCalendarRouter(db: AppDatabase): Router {
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
-  });
+  };
 
-  // Create event
-  router.post('/', async (req, res) => {
+  const createEvent = async (req: Request, res: Response) => {
     const userId = req.userId;
     await db.ensureUser(userId);
     const { title, description, startTime, endTime, allDay, color } = req.body;
@@ -55,14 +47,13 @@ export function createCalendarRouter(db: AppDatabase): Router {
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
-  });
+  };
 
-  // Get single event
-  router.get('/:id', async (req, res) => {
+  const readEvent = async (req: Request, res: Response) => {
     const userId = req.userId;
-    const { id } = req.params;
+    const eventId = String(req.params.id ?? '');
     try {
-      const event = await db.getCalendarEvent(id, userId);
+      const event = await db.getCalendarEvent(eventId, userId);
       if (!event) {
         res.status(404).json({ error: 'Event not found' });
         return;
@@ -71,20 +62,19 @@ export function createCalendarRouter(db: AppDatabase): Router {
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
-  });
+  };
 
-  // Update event
-  router.put('/:id', async (req, res) => {
+  const updateEvent = async (req: Request, res: Response) => {
     const userId = req.userId;
-    const { id } = req.params;
+    const eventId = String(req.params.id ?? '');
     const { title, description, startTime, endTime, allDay, color } = req.body;
     try {
-      const existing = await db.getCalendarEvent(id, userId);
+      const existing = await db.getCalendarEvent(eventId, userId);
       if (!existing) {
         res.status(404).json({ error: 'Event not found' });
         return;
       }
-      const updated = await db.updateCalendarEvent(id, userId, {
+      const updated = await db.updateCalendarEvent(eventId, userId, {
         title: title?.trim(),
         description: description === undefined ? undefined : (description?.trim() ?? null),
         startTime,
@@ -96,24 +86,35 @@ export function createCalendarRouter(db: AppDatabase): Router {
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
-  });
+  };
 
-  // Delete event
-  router.delete('/:id', async (req, res) => {
+  const deleteEvent = async (req: Request, res: Response) => {
     const userId = req.userId;
-    const { id } = req.params;
+    const eventId = String(req.params.id ?? '');
     try {
-      const existing = await db.getCalendarEvent(id, userId);
+      const existing = await db.getCalendarEvent(eventId, userId);
       if (!existing) {
         res.status(404).json({ error: 'Event not found' });
         return;
       }
-      await db.deleteCalendarEvent(id, userId);
+      await db.deleteCalendarEvent(eventId, userId);
       res.status(204).send();
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
-  });
+  };
+
+  router.get('/events', listEvents);
+  router.post('/events', createEvent);
+  router.get('/events/:id', readEvent);
+  router.put('/events/:id', updateEvent);
+  router.delete('/events/:id', deleteEvent);
+
+  router.get('/', listEvents);
+  router.post('/', createEvent);
+  router.get('/:id', readEvent);
+  router.put('/:id', updateEvent);
+  router.delete('/:id', deleteEvent);
 
   return router;
 }

@@ -21,6 +21,14 @@ set -a
 source "$ENV_FILE"
 set +a
 
+# 若生产环境未配置服务器凭证加密密钥，自动生成并持久化到 ENV_FILE，避免动态添加服务器时报错
+if [[ -z "${SERVER_CREDENTIALS_KEY:-}" && -z "${SESSION_SECRET:-}" && -z "${AUTH_SESSION_SECRET:-}" ]]; then
+  NEW_CRED_KEY="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
+  printf '\nSERVER_CREDENTIALS_KEY=%s\n' "$NEW_CRED_KEY" >> "$ENV_FILE"
+  export SERVER_CREDENTIALS_KEY="$NEW_CRED_KEY"
+  echo ">>> 已自动生成并持久化 SERVER_CREDENTIALS_KEY 到 $ENV_FILE"
+fi
+
 PARENT="$(dirname "$DEPLOY_PATH")"
 BASE="$(basename "$DEPLOY_PATH")"
 mkdir -p "$PARENT"

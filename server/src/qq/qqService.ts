@@ -1,3 +1,4 @@
+import { accountReader, extraAccounts } from './qqAccounts.js';
 /**
  * QQ 渠道服务：通过 qq-official-bot SDK（WebSocket 模式）连接 QQ 官方 Bot API，
  * 支持私聊（C2C）、群聊（@机器人）和频道消息的双向通信。
@@ -54,6 +55,7 @@ function isAllowed(config: QQConfig | null, fromId: string, groupId: string | un
 }
 
 export type QQMessagePayload = {
+  qqId?: string;
   origin?: ChannelOrigin;
   messageType: 'private' | 'group' | 'guild';
   chatId: string;
@@ -296,7 +298,7 @@ class UserQQConnection {
     if ((sourceBot && this.bot !== sourceBot) || !config?.enabled) return;
     const isPrivate = type === 'private';
     if (!isAllowed(config, fromId, groupId, isPrivate)) return;
-    if (!text.trim()) return;
+    if (!text.trim() && !attachments.length) return;
 
     this.onMessage(this.userId, {
             origin: captureChannelOrigin(accountId, sessionId, rawConfig),
@@ -306,7 +308,7 @@ class UserQQConnection {
       fromName,
       text,
       messageId,
-      timestamp: Math.floor(Date.now() / 1000),
+      timestamp: Date.now(),
       groupId,
       guildId,
       channelId,
@@ -315,6 +317,33 @@ class UserQQConnection {
   }
 
   getSendIdentity() { return this.bot && this.running ? createSendIdentity(this.botInfo?.id, this.botInfo?.username, this.sendSessionId) : null; }
+
+  async sendPrivateImage(peer: string, image: Buffer, messageId: string, binding: string, revalidate: () => Promise<void>) {
+    const bot = this.bot;
+    if (!bot || !this.running || !binding || this.getSendIdentity()?.binding !== binding) {
+      throw new SendExecutionDeniedError('QQ 连接已变化，图片未发送');
+    }
+    try {
+      // The installed SDK's C2C builder sets file_type but drops the image bytes.
+      // Use its authenticated client. Upload alone must never trigger an unsolicited send.
+      if (!/^[A-Za-z0-9_-]+$/.test(peer) || !messageId || !image.length || image.length > 10 * 1024 * 1024) return false;
+      const endpoint = '/v2/users/' + peer;
+      const upload = await bot.request.post(endpoint + '/files', {
+        file_type: 1, file_data: image.toString('base64'), srv_send_msg: false,
+      }, {timeout: 30000, maxRedirects: 0});
+      const info = upload.data?.file_info;
+      if (typeof info !== 'string' || !info) return false;
+      await revalidate();
+      if (this.bot !== bot || this.getSendIdentity()?.binding !== binding) return false;
+      const receipt = await bot.request.post(endpoint + '/messages', {
+        msg_type: 7, msg_id: messageId, msg_seq: 1, media: {file_info: info},
+      }, {timeout: 15000, maxRedirects: 0});
+      return !!receipt.data?.id;
+    } catch {
+      // Receipt may have been lost after delivery. Never replay a media send.
+      return false;
+    }
+  }
 
   async sendMessage(target: { type: 'private' | 'group' | 'guild'; id: string }, text: string, expectedBinding?: string): Promise<{ ok: boolean; error?: string }> {
     const bot = this.bot;
@@ -376,43 +405,49 @@ const connections = new Map<string, UserQQConnection>();
 function getOrCreateConnection(
   userId: string,
   getConfig: (userId: string, key: string) => string | undefined | Promise<string | undefined>,
+  qqId = '',
 ): UserQQConnection {
-  let conn = connections.get(userId);
+  const key = JSON.stringify([userId,qqId]);
+  let conn = connections.get(key);
   if (!conn) {
-    conn = new UserQQConnection(userId, getConfig, globalOnMessage ?? (() => {}));
-    connections.set(userId, conn);
+    conn = new UserQQConnection(userId, accountReader(getConfig,qqId), (uid,msg) =>
+      globalOnMessage?.(uid,qqId ? {...msg,qqId} : msg));
+    connections.set(key, conn);
   }
   return conn;
 }
 
-export function disconnectQQ(userId: string): void {
-  const conn = connections.get(userId);
+export function disconnectQQ(userId: string, qqId = ''): void {
+  const key = JSON.stringify([userId,qqId]);
+  const conn = connections.get(key);
   if (conn) {
     conn.disconnect();
-    connections.delete(userId);
+    connections.delete(key);
   }
 }
 
 export async function reconnectQQ(
   userId: string,
   getConfig: (userId: string, key: string) => string | undefined | Promise<string | undefined>,
+  qqId = '',
 ): Promise<{ ok: boolean; error?: string }> {
-  const raw = getConfig(userId, 'qq_config');
+  const raw = accountReader(getConfig,qqId)(userId, 'qq_config');
   const config = parseQQConfig(raw instanceof Promise ? await raw : raw);
   if (!config?.enabled || !config?.appId || !config?.secret) {
     return { ok: false, error: 'QQ 未配置或未启用' };
   }
   // 断开现有连接并重新创建
-  disconnectQQ(userId);
-  const conn = getOrCreateConnection(userId, getConfig);
+  disconnectQQ(userId,qqId);
+  const conn = getOrCreateConnection(userId, getConfig, qqId);
   return conn.connect(config.appId, config.secret, config.sandbox);
 }
 
 export function getQQConnection(
   userId: string,
   getConfig: (userId: string, key: string) => string | undefined | Promise<string | undefined>,
+  qqId = '',
 ): UserQQConnection {
-  return getOrCreateConnection(userId, getConfig);
+  return getOrCreateConnection(userId, getConfig, qqId);
 }
 
 export async function sendQQMessage(
@@ -421,8 +456,9 @@ export async function sendQQMessage(
   target: { type: 'private' | 'group' | 'guild'; id: string },
   message: string,
   expectedBinding?: string,
+  qqId = '',
 ): Promise<{ ok: boolean; error?: string }> {
-  const conn = getOrCreateConnection(userId, getConfig);
+  const conn = getOrCreateConnection(userId, getConfig, qqId);
   return conn.sendMessage(target, message, expectedBinding);
 }
 
@@ -433,16 +469,18 @@ export async function reconnectQQForConfiguredUsers(
   const userIds = await Promise.resolve(getUserIdsWithConfig());
   serverLogger.info('qq', `启动时检查 QQ 自动重连，找到 ${userIds.length} 个配置用户`);
   for (const userId of userIds) {
-    const raw = getConfig(userId, 'qq_config');
-    const config = parseQQConfig(raw instanceof Promise ? await raw : raw);
-    if (!config?.enabled || !config?.appId || !config?.secret) continue;
-    const conn = getOrCreateConnection(userId, getConfig);
-    // connect 自带超时；失败时会自己安排重连，这里只记录结果
-    const result = await conn.connect(config.appId, config.secret, config.sandbox);
-    if (result.ok) {
-      serverLogger.info('qq', `启动时已恢复连接 userId=${userId}`);
-    } else {
-      serverLogger.warn('qq', `启动时暂未连上，稍后自动重试 userId=${userId}`, result.error);
+    const primary = parseQQConfig(await getConfig(userId,'qq_config'));
+    for (const config of [primary,...await extraAccounts(getConfig,userId)]) {
+      const qqId = config === primary ? '' : config?.appId;
+      if (!config?.enabled || !config?.appId || !config?.secret) continue;
+      const conn = getOrCreateConnection(userId, getConfig, qqId);
+      // connect 自带超时；失败时会自己安排重连，这里只记录结果
+      const result = await conn.connect(config.appId, config.secret, config.sandbox);
+      if (result.ok) {
+        serverLogger.info('qq', `启动时已恢复连接 userId=${userId}`);
+      } else {
+        serverLogger.warn('qq', `启动时暂未连上，稍后自动重试 userId=${userId}`, result.error);
+      }
     }
   }
 }

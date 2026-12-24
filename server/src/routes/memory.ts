@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { MemoryService } from '../memory/MemoryService.js';
+import { MemoryService, clampMemoryRecallDays } from '../memory/MemoryService.js';
 import type { VectorStore } from '../memory/vectorStore.js';
 import { callEmbedding, callEmbeddingBatch } from '../memory/embeddingService.js';
 import type { UserSandboxManager } from '../tooling/UserSandboxManager.js';
@@ -9,6 +9,7 @@ import type { SubscriptionService } from '../subscription/SubscriptionService.js
 import { serverLogger } from '../observability/ServerLogger.js';
 import { fire as fireHook } from '../hooks/HookRegistry.js';
 import { MEMORY_CONSIDER_SYSTEM_PROMPT, LEARNED_PROMPT_EXTRACT_SYSTEM_PROMPT } from '../prompts/systemCore.js';
+import { buildMemoryBackupZip, buildMemoryReview } from '../memory/memoryReview.js';
 import { callLLM } from '../chat/chatService.js';
 import { resolveLLMCredentials } from '../llm/credentialResolver.js';
 
@@ -217,6 +218,46 @@ export function createMemoryRouter(
   });
 
   /** GET：按路径读记忆文件全文或片段（对齐 OpenClaw readFile）。Query: path（必填）, from?, lines? */
+  /** 用户核对记忆：长期记忆、主题、近期每日记录和最近写入 */
+  router.get('/memory/review', async (req, res) => {
+    const mem = (await getMemoryServiceForUser((req as { userId?: string }).userId)) ?? memoryService;
+    try { res.json(await buildMemoryReview(mem)); }
+    catch (err: any) { res.status(500).json({ error: err.message ?? '读取记忆失败' }); }
+  });
+  router.put('/memory/main', async (req, res) => {
+    const mem = (await getMemoryServiceForUser((req as { userId?: string }).userId)) ?? memoryService;
+    const content = (req.body as { content?: unknown } | undefined)?.content;
+    if (typeof content !== 'string') return res.status(400).json({ error: 'content 必须是字符串' });
+    try { await mem.topics.writeMain(content); res.json({ ok: true }); }
+    catch (err: any) { res.status(400).json({ error: err.message ?? '写入失败' }); }
+  });
+  router.get('/memory/daily/:date', async (req, res) => {
+    const mem = (await getMemoryServiceForUser((req as { userId?: string }).userId)) ?? memoryService;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(req.params.date)) return res.status(400).json({ error: '日期格式应为 YYYY-MM-DD' });
+    try { res.json({ date: req.params.date, content: await mem.readDaily(req.params.date) }); }
+    catch (err: any) { res.status(400).json({ error: err.message ?? '读取失败' }); }
+  });
+  router.put('/memory/daily/:date', async (req, res) => {
+    const mem = (await getMemoryServiceForUser((req as { userId?: string }).userId)) ?? memoryService;
+    const content = (req.body as { content?: unknown } | undefined)?.content;
+    if (typeof content !== 'string') return res.status(400).json({ error: 'content 必须是字符串' });
+    try { await mem.topics.writeDaily(req.params.date, content); res.json({ ok: true }); }
+    catch (err: any) { res.status(400).json({ error: err.message ?? '写入失败' }); }
+  });
+  router.get('/memory/export', async (req, res) => {
+    const mem = (await getMemoryServiceForUser((req as { userId?: string }).userId)) ?? memoryService;
+    try {
+      const zip = await buildMemoryBackupZip(mem);
+      const stamp = new Date();
+      const name = `x-computer-memory-${stamp.getFullYear()}-${String(stamp.getMonth() + 1).padStart(2, '0')}-${String(stamp.getDate()).padStart(2, '0')}.zip`;
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+      res.send(zip);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message ?? '导出失败' });
+    }
+  });
+
   /** 主题笔记：列表、读取、整体写入、撤销 */
   router.get('/memory/topics', async (req, res) => {
     const mem = (await getMemoryServiceForUser((req as { userId?: string }).userId)) ?? memoryService;
@@ -268,7 +309,7 @@ export function createMemoryRouter(
   router.get('/memory/recall', async (req, res) => {
     try {
       const q = String(req.query?.q ?? '').trim();
-      const days = Math.min(5, Math.max(1, parseInt(String(req.query?.days), 10) || 2));
+      const days = clampMemoryRecallDays(req.query?.days);
       const content = await memoryService.recall(q, { days });
       res.json({ content });
     } catch (err: any) {
@@ -302,7 +343,7 @@ export function createMemoryRouter(
         modelId?: string;
       };
       const q = (query ?? '').trim();
-      const daysVal = Math.min(5, Math.max(1, parseInt(String(days), 10) || 2));
+      const daysVal = clampMemoryRecallDays(days);
       const topKVal = Math.min(10, Math.max(1, parseInt(String(topK), 10) || 5));
       const workspaceId = typeof bodyWorkspaceId === 'string' ? bodyWorkspaceId.trim() || undefined : undefined;
       const userId = (req as { userId?: string }).userId ?? '';

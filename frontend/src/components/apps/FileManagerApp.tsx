@@ -3,10 +3,19 @@ import {
   Folder, File, ChevronRight, ArrowUp, Home, HardDrive,
   Trash2, Search, RefreshCw, Edit, FolderPlus, FilePlus,
   ArrowUpDown, ArrowUp as ArrowUpIcon, ArrowDown, Download, Upload, Copy, Users,
+  Package, Timer, Archive, FolderArchive,
 } from 'lucide-react';
 
 /** 与服务端 SPACE_MOUNT_DIR 一致：根目录下的共享空间文件夹 */
 const SPACE_MOUNT_DIR = '共享空间';
+
+const TTL_PRESET_OPTIONS = [
+  { seconds: 300, label: '5 分钟' },
+  { seconds: 600, label: '10 分钟' },
+  { seconds: 1800, label: '30 分钟' },
+  { seconds: 3600, label: '1 小时' },
+] as const;
+
 import { api } from '@/utils/api';
 import { useDesktopStore } from '@/store/desktopStore';
 import { useConnectionStore } from '@/store/connectionStore';
@@ -18,6 +27,10 @@ interface FileEntry {
   size: number;
   modified?: string;
   created?: string;
+  /** TTL 安全文件夹，或位于其中的文件 */
+  ttlSeconds?: number;
+  /** 预计自动删除时间 */
+  expiresAt?: string;
 }
 
 interface Props {
@@ -38,12 +51,21 @@ export function FileManagerApp({ windowId, metadata }: Props) {
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
   const [uploadingHint, setUploadingHint] = useState<string | null>(null);
   const dragDepthRef = useRef(0);
-  const [newItemMode, setNewItemMode] = useState<'file' | 'folder' | null>(null);
+  const [newItemMode, setNewItemMode] = useState<'file' | 'folder' | 'ttl-folder' | null>(null);
   const [newItemName, setNewItemName] = useState('');
+  const [newTtlSeconds, setNewTtlSeconds] = useState(300);
+  const [dirTtl, setDirTtl] = useState<{ ttlSeconds: number; createdAt: string } | null>(null);
   type SortKey = 'name' | 'size' | 'modified' | 'created';
   const [sortBy, setSortBy] = useState<SortKey>('name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
+  const [downloadHint, setDownloadHint] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const lastClickedRef = useRef<string | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
+  const lastArchiveRef = useRef<{ id: string; fileName: string } | null>(null);
+  const [canResumeArchive, setCanResumeArchive] = useState(false);
+  const [, setTick] = useState(0);
 
   const { openApp } = useDesktopStore();
   const { showContextMenu } = useConfigStore();
@@ -88,9 +110,11 @@ export function FileManagerApp({ windowId, metadata }: Props) {
     try {
       const result = await api.listFiles(dirPath);
       setFiles(result.entries || []);
+      setDirTtl(result.ttl ?? null);
     } catch (err: any) {
       setError(err.message);
       setFiles([]);
+      setDirTtl(null);
     } finally {
       setLoading(false);
     }
@@ -99,6 +123,13 @@ export function FileManagerApp({ windowId, metadata }: Props) {
   useEffect(() => {
     loadFiles(currentPath);
   }, [currentPath, loadFiles]);
+
+  // 倒计时刷新（仅在 TTL 目录内）
+  useEffect(() => {
+    if (!dirTtl && !files.some((f) => f.expiresAt || f.ttlSeconds)) return;
+    const id = window.setInterval(() => setTick((n) => n + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [dirTtl, files]);
 
   const navigateTo = (name: string) => {
     const newPath = currentPath === '/' ? `/${name}` : `${currentPath}/${name}`;
@@ -143,6 +174,26 @@ export function FileManagerApp({ windowId, metadata }: Props) {
     setRenaming(null);
   };
 
+  const formatTtlLabel = (seconds: number): string => {
+    if (seconds < 60) return `${seconds} 秒`;
+    if (seconds < 3600) return `${Math.round(seconds / 60)} 分钟`;
+    return `${Math.round(seconds / 3600)} 小时`;
+  };
+
+  const formatCountdown = (expiresAt?: string): string => {
+    if (!expiresAt) return '';
+    const ms = Date.parse(expiresAt) - Date.now();
+    if (!Number.isFinite(ms)) return '';
+    if (ms <= 0) return '即将删除';
+    const sec = Math.ceil(ms / 1000);
+    if (sec < 60) return `${sec}s`;
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    if (m < 60) return `${m}:${String(s).padStart(2, '0')}`;
+    const h = Math.floor(m / 60);
+    return `${h}h${m % 60}m`;
+  };
+
   const handleCreateNew = async () => {
     if (!newItemName.trim()) {
       setNewItemMode(null);
@@ -150,16 +201,28 @@ export function FileManagerApp({ windowId, metadata }: Props) {
     }
     const fullPath = currentPath === '/' ? `/${newItemName}` : `${currentPath}/${newItemName}`;
     try {
-      if (newItemMode === 'folder') {
+      if (newItemMode === 'ttl-folder') {
+        await api.createDir(fullPath, { ttlSeconds: newTtlSeconds });
+        addNotification({
+          type: 'info',
+          title: '已创建安全文件夹',
+          message: `${newItemName}（进入的文件 ${formatTtlLabel(newTtlSeconds)} 后自动删除）`,
+        });
+      } else if (newItemMode === 'folder') {
         await api.createDir(fullPath);
+        addNotification({
+          type: 'info',
+          title: '已创建文件夹',
+          message: newItemName,
+        });
       } else {
         await api.writeFile(fullPath, '');
+        addNotification({
+          type: 'info',
+          title: '已创建文件',
+          message: newItemName,
+        });
       }
-      addNotification({
-        type: 'info',
-        title: `已创建${newItemMode === 'folder' ? '文件夹' : '文件'}`,
-        message: newItemName,
-      });
       loadFiles(currentPath);
     } catch (err: any) {
       addNotification({ type: 'error', title: '创建失败', message: err.message });
@@ -191,14 +254,161 @@ export function FileManagerApp({ windowId, metadata }: Props) {
     }
   };
 
+  const fullPathOf = (name: string) => (currentPath === '/' ? `/${name}` : `${currentPath}/${name}`);
+
   const handleDownload = async (name: string) => {
-    const fullPath = currentPath === '/' ? `/${name}` : `${currentPath}/${name}`;
+    const fullPath = fullPathOf(name);
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    setDownloading(true);
+    setDownloadHint(`正在下载 ${name}…`);
     try {
-      await api.downloadFile(fullPath, name);
-      addNotification({ type: 'info', title: '下载中', message: `${name} 正在下载` });
+      await api.downloadFile(fullPath, name, {
+        signal: controller.signal,
+        onProgress: (p) => {
+          const pct = p.percent != null ? `${p.percent}%` : formatSize(p.received);
+          setDownloadHint(`下载 ${name} ${pct}${p.total ? ` / ${formatSize(p.total)}` : ''}（支持中断后续传）`);
+        },
+      });
+      addNotification({ type: 'info', title: '下载完成', message: name });
     } catch (err: any) {
-      addNotification({ type: 'error', title: '下载失败', message: err.message });
+      if (err?.name === 'AbortError') {
+        addNotification({ type: 'info', title: '下载已暂停', message: '再次下载同一文件将从断点继续' });
+      } else {
+        addNotification({ type: 'error', title: '下载失败', message: err.message });
+      }
+    } finally {
+      setDownloading(false);
+      setDownloadHint(null);
+      downloadAbortRef.current = null;
     }
+  };
+
+  const runArchiveDownload = async (id: string, fileName: string, entryCount?: number) => {
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    lastArchiveRef.current = { id, fileName };
+    setCanResumeArchive(false);
+    setDownloading(true);
+    setDownloadHint(`正在下载 ${fileName}…`);
+    try {
+      await api.downloadArchive(id, fileName, {
+        signal: controller.signal,
+        onProgress: (p) => {
+          const pct = p.percent != null ? `${p.percent}%` : formatSize(p.received);
+          setDownloadHint(`下载 ${fileName} ${pct}${p.total ? ` / ${formatSize(p.total)}` : ''}（可断点续传）`);
+        },
+      });
+      lastArchiveRef.current = null;
+      setCanResumeArchive(false);
+      addNotification({
+        type: 'info',
+        title: '打包下载完成',
+        message: entryCount != null ? `${fileName}（${entryCount} 个文件）` : fileName,
+      });
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        setCanResumeArchive(true);
+        addNotification({ type: 'info', title: '下载已暂停', message: '点击「继续下载」可从断点续传，无需重新打包' });
+      } else {
+        addNotification({ type: 'error', title: '打包下载失败', message: err.message });
+      }
+    } finally {
+      setDownloading(false);
+      setDownloadHint(null);
+      downloadAbortRef.current = null;
+    }
+  };
+
+  /** 多选或文件夹：先打包 zip，再带 Range 下载（可断点续传） */
+  const handlePackDownload = async (names?: string[]) => {
+    const selected = names ?? [...selectedFiles];
+    if (selected.length === 0) return;
+    const paths = selected.map(fullPathOf);
+    setDownloading(true);
+    setDownloadHint(`正在打包 ${selected.length} 项…`);
+    try {
+      const zipName =
+        selected.length === 1 ? selected[0] : `x-computer-${selected.length}items`;
+      const archive = await api.createArchive(paths, zipName);
+      await runArchiveDownload(archive.id, archive.fileName, archive.entryCount);
+    } catch (err: any) {
+      setDownloading(false);
+      setDownloadHint(null);
+      addNotification({ type: 'error', title: '打包失败', message: err.message });
+    }
+  };
+
+  const handleResumeArchive = async () => {
+    const last = lastArchiveRef.current;
+    if (!last) return;
+    await runArchiveDownload(last.id, last.fileName);
+  };
+
+  /** 压缩到当前目录下的 zip（写入沙箱，不是下载） */
+  const handleCompress = async (names?: string[]) => {
+    const selected = names ?? [...selectedFiles];
+    if (selected.length === 0) return;
+    const paths = selected.map(fullPathOf);
+    try {
+      const result = await api.compressPaths(paths);
+      addNotification({
+        type: 'info',
+        title: '压缩完成',
+        message: `${result.path}（${result.entryCount} 个文件）`,
+      });
+      loadFiles(currentPath);
+    } catch (err: any) {
+      addNotification({ type: 'error', title: '压缩失败', message: err.message });
+    }
+  };
+
+  /** 解压 zip 到同级目录 */
+  const handleExtract = async (name: string) => {
+    if (!name.toLowerCase().endsWith('.zip')) {
+      addNotification({ type: 'error', title: '无法解压', message: '目前仅支持 .zip 文件' });
+      return;
+    }
+    const archive = fullPathOf(name);
+    try {
+      const result = await api.extractArchive(archive);
+      const skipped = result.skipped?.length ? `，跳过 ${result.skipped.length} 项` : '';
+      addNotification({
+        type: 'info',
+        title: '解压完成',
+        message: `${result.dest}（${result.entryCount} 个文件${skipped}）`,
+      });
+      loadFiles(currentPath);
+    } catch (err: any) {
+      addNotification({ type: 'error', title: '解压失败', message: err.message });
+    }
+  };
+
+  const selectFile = (file: FileEntry, e: React.MouseEvent) => {
+    const names = filtered.map((f) => f.name);
+    if (e.shiftKey && lastClickedRef.current) {
+      const a = names.indexOf(lastClickedRef.current);
+      const b = names.indexOf(file.name);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        setSelectedFiles(new Set(names.slice(lo, hi + 1)));
+        return;
+      }
+    }
+    if (e.metaKey || e.ctrlKey) {
+      setSelectedFiles((prev) => {
+        const next = new Set(prev);
+        if (next.has(file.name)) next.delete(file.name);
+        else next.add(file.name);
+        return next;
+      });
+      lastClickedRef.current = file.name;
+      return;
+    }
+    setSelectedFiles(new Set([file.name]));
+    lastClickedRef.current = file.name;
   };
 
   const uploadItemsToDir = useCallback(
@@ -268,6 +478,27 @@ export function FileManagerApp({ windowId, metadata }: Props) {
       { label: '打开', action: () => file.type === 'directory' ? navigateTo(file.name) : openFile(file.name) },
       { label: '复制路径', action: copyPath },
       ...(file.type === 'file' ? [{ label: '下载', action: () => handleDownload(file.name) }] : []),
+      {
+        label: file.type === 'directory' || selectedFiles.size > 1 ? '打包下载' : '打包下载（含此文件）',
+        action: () => {
+          const names = selectedFiles.has(file.name) && selectedFiles.size > 1
+            ? [...selectedFiles]
+            : [file.name];
+          void handlePackDownload(names);
+        },
+      },
+      {
+        label: '压缩为 zip',
+        action: () => {
+          const names = selectedFiles.has(file.name) && selectedFiles.size > 1
+            ? [...selectedFiles]
+            : [file.name];
+          void handleCompress(names);
+        },
+      },
+      ...(file.type === 'file' && file.name.toLowerCase().endsWith('.zip')
+        ? [{ label: '解压到此处', action: () => void handleExtract(file.name) }]
+        : []),
       { label: '', action: () => {}, separator: true },
       { label: '重命名', action: () => { setRenaming(file.name); setRenameValue(file.name); }, shortcut: 'F2' },
       { label: '删除', action: () => handleDelete(file.name), shortcut: 'Del' },
@@ -328,6 +559,13 @@ export function FileManagerApp({ windowId, metadata }: Props) {
           <FolderPlus size={14} className="text-desktop-muted" />
         </button>
         <button
+          onClick={() => { setNewItemMode('ttl-folder'); setNewItemName('安全文件夹'); setNewTtlSeconds(300); }}
+          className="p-1.5 rounded hover:bg-white/10 transition-colors"
+          title="新建安全文件夹（进入的文件到期自动删除）"
+        >
+          <Timer size={14} className="text-amber-400/90" />
+        </button>
+        <button
           onClick={() => { setNewItemMode('file'); setNewItemName('新建文件.txt'); }}
           className="p-1.5 rounded hover:bg-white/10 transition-colors"
           title="新建文件"
@@ -337,10 +575,46 @@ export function FileManagerApp({ windowId, metadata }: Props) {
         <button
           onClick={handleUpload}
           className="p-1.5 rounded hover:bg-white/10 transition-colors"
-          title="上传文件"
+          title="上传文件（可多选）"
         >
           <Upload size={14} className="text-desktop-muted" />
         </button>
+        <button
+          onClick={() => void handlePackDownload()}
+          disabled={selectedFiles.size === 0 || downloading}
+          className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-40"
+          title="打包下载选中项（多文件打成 zip，支持断点续传）"
+        >
+          <Package size={14} className="text-desktop-muted" />
+        </button>
+        <button
+          onClick={() => void handleCompress()}
+          disabled={selectedFiles.size === 0}
+          className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-40"
+          title="压缩选中项为 zip（写入当前目录）"
+        >
+          <Archive size={14} className="text-desktop-muted" />
+        </button>
+        {downloading && (
+          <button
+            type="button"
+            onClick={() => downloadAbortRef.current?.abort()}
+            className="px-2 py-1 text-[11px] rounded bg-white/10 hover:bg-white/15 text-desktop-muted"
+            title="暂停下载（可稍后继续）"
+          >
+            暂停
+          </button>
+        )}
+        {!downloading && canResumeArchive && (
+          <button
+            type="button"
+            onClick={() => void handleResumeArchive()}
+            className="px-2 py-1 text-[11px] rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-100"
+            title="从断点继续下载未完成的 zip"
+          >
+            继续下载
+          </button>
+        )}
 
         {/* 宿主机路径 */}
         {workspacePath && (
@@ -446,6 +720,14 @@ export function FileManagerApp({ windowId, metadata }: Props) {
             </span>
           </div>
         )}
+        {dirTtl && (
+          <div className="mx-2 mb-2 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 flex items-center gap-2 text-xs text-amber-100/90">
+            <Timer size={14} className="text-amber-400 shrink-0" />
+            <span>
+              安全文件夹：放入的文件将在进入后 {formatTtlLabel(dirTtl.ttlSeconds)} 自动删除
+            </span>
+          </div>
+        )}
         {error ? (
           <div className="text-center py-12 text-red-400/80 text-xs">
             <p>加载失败: {error}</p>
@@ -461,7 +743,9 @@ export function FileManagerApp({ windowId, metadata }: Props) {
             {/* New item input */}
             {newItemMode && (
               <div className="flex items-center gap-3 px-3 py-2 rounded-lg bg-desktop-highlight/5 border border-desktop-highlight/20">
-                {newItemMode === 'folder' ? (
+                {newItemMode === 'ttl-folder' ? (
+                  <Timer size={18} className="text-amber-400/90 shrink-0" />
+                ) : newItemMode === 'folder' ? (
                   <FolderPlus size={18} className="text-yellow-400/80 shrink-0" />
                 ) : (
                   <FilePlus size={18} className="text-desktop-muted shrink-0" />
@@ -474,14 +758,48 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                     if (e.key === 'Enter') handleCreateNew();
                     if (e.key === 'Escape') { setNewItemMode(null); setNewItemName(''); }
                   }}
-                  onBlur={handleCreateNew}
-                  className="flex-1 bg-transparent text-xs text-desktop-text outline-none"
+                  onBlur={() => {
+                    if (newItemMode === 'ttl-folder') return;
+                    void handleCreateNew();
+                  }}
+                  className="flex-1 bg-transparent text-xs text-desktop-text outline-none min-w-0"
                   autoFocus
                   onFocus={(e) => {
                     const dot = newItemName.lastIndexOf('.');
                     e.target.setSelectionRange(0, dot > 0 ? dot : newItemName.length);
                   }}
                 />
+                {newItemMode === 'ttl-folder' && (
+                  <>
+                    <select
+                      value={newTtlSeconds}
+                      onChange={(e) => setNewTtlSeconds(Number(e.target.value))}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      className="shrink-0 text-xs bg-white/10 border border-white/15 rounded px-2 py-1 text-desktop-text outline-none"
+                      title="自动删除时限"
+                    >
+                      {TTL_PRESET_OPTIONS.map((opt) => (
+                        <option key={opt.seconds} value={opt.seconds}>{opt.label}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void handleCreateNew()}
+                      className="shrink-0 text-xs px-2 py-1 rounded bg-amber-500/20 text-amber-100 hover:bg-amber-500/30"
+                    >
+                      创建
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { setNewItemMode(null); setNewItemName(''); }}
+                      className="shrink-0 text-xs px-2 py-1 rounded hover:bg-white/10 text-desktop-muted"
+                    >
+                      取消
+                    </button>
+                  </>
+                )}
               </div>
             )}
 
@@ -551,7 +869,7 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                   const subDir = base ? `${base}/${file.name}` : file.name;
                   await uploadItemsToDir(items, subDir);
                 }}
-                onClick={() => setSelectedFiles(new Set([file.name]))}
+                onClick={(e) => selectFile(file, e)}
                 onDoubleClick={() => {
                   if (file.type === 'directory') navigateTo(file.name);
                   else openFile(file.name);
@@ -560,6 +878,10 @@ export function FileManagerApp({ windowId, metadata }: Props) {
               >
                 {file.type === 'directory' && (currentPath === `/${SPACE_MOUNT_DIR}` || (currentPath === '/' && file.name === SPACE_MOUNT_DIR)) ? (
                   <Users size={18} className="text-sky-400/80 shrink-0" />
+                ) : file.type === 'directory' && file.ttlSeconds ? (
+                  <span title={`安全文件夹 · ${formatTtlLabel(file.ttlSeconds)}`} className="shrink-0">
+                    <Timer size={18} className="text-amber-400/90" />
+                  </span>
                 ) : file.type === 'directory' ? (
                   <Folder size={18} className="text-yellow-400/80 shrink-0" />
                 ) : (
@@ -581,7 +903,17 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                     onClick={(e) => e.stopPropagation()}
                   />
                 ) : (
-                  <span className="flex-1 text-desktop-text/90 truncate text-xs">{file.name}</span>
+                  <span className="flex-1 text-desktop-text/90 truncate text-xs flex items-center gap-2 min-w-0">
+                    <span className="truncate">{file.name}</span>
+                    {file.type === 'directory' && file.ttlSeconds ? (
+                      <span className="shrink-0 text-[10px] text-amber-300/80">{formatTtlLabel(file.ttlSeconds)}</span>
+                    ) : null}
+                    {file.type === 'file' && file.expiresAt ? (
+                      <span className="shrink-0 text-[10px] text-amber-300/90 font-mono" title={`将于 ${formatDateTime(file.expiresAt)} 删除`}>
+                        {formatCountdown(file.expiresAt)}
+                      </span>
+                    ) : null}
+                  </span>
                 )}
 
                 <span className="w-16 text-[11px] text-desktop-muted text-right shrink-0">
@@ -590,14 +922,30 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                 <span className="w-36 text-[11px] text-desktop-muted text-right shrink-0">{formatDateTime(file.modified)}</span>
                 <span className="w-36 text-[11px] text-desktop-muted text-right shrink-0">{formatDateTime(file.created)}</span>
 
-                <div className="flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity w-20 justify-end">
-                  {file.type === 'file' && (
+                <div className="flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity w-24 justify-end">
+                  {file.type === 'file' && file.name.toLowerCase().endsWith('.zip') ? (
                     <button
                       className="p-1 rounded hover:bg-white/10"
-                      onClick={(e) => { e.stopPropagation(); handleDownload(file.name); }}
-                      title="下载"
+                      onClick={(e) => { e.stopPropagation(); void handleExtract(file.name); }}
+                      title="解压"
+                    >
+                      <FolderArchive size={12} className="text-desktop-muted" />
+                    </button>
+                  ) : file.type === 'file' ? (
+                    <button
+                      className="p-1 rounded hover:bg-white/10"
+                      onClick={(e) => { e.stopPropagation(); void handleDownload(file.name); }}
+                      title="下载（支持断点续传）"
                     >
                       <Download size={12} className="text-desktop-muted" />
+                    </button>
+                  ) : (
+                    <button
+                      className="p-1 rounded hover:bg-white/10"
+                      onClick={(e) => { e.stopPropagation(); void handlePackDownload([file.name]); }}
+                      title="打包下载文件夹"
+                    >
+                      <Package size={12} className="text-desktop-muted" />
                     </button>
                   )}
                   <button
@@ -631,7 +979,22 @@ export function FileManagerApp({ windowId, metadata }: Props) {
       <div className="px-3 py-1.5 border-t border-white/5 text-[11px] text-desktop-muted flex items-center gap-3">
         <HardDrive size={11} />
         <span>{filtered.length} 个项目</span>
-        {selectedFiles.size > 0 && <span>· {selectedFiles.size} 个选中</span>}
+        {selectedFiles.size > 0 && (
+          <span>
+            · {selectedFiles.size} 个选中
+            {selectedFiles.size > 0 && (
+              <button
+                type="button"
+                className="ml-1 underline hover:text-desktop-text"
+                onClick={() => void handlePackDownload()}
+                disabled={downloading}
+              >
+                打包下载
+              </button>
+            )}
+          </span>
+        )}
+        {downloadHint && <span className="truncate text-sky-300/90">· {downloadHint}</span>}
         <span className="ml-auto font-mono">{currentPath}</span>
       </div>
     </div>

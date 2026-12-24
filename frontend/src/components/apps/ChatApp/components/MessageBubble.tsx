@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Bot, User, Copy, RotateCcw, Trash2, Download, FileText } from 'lucide-react';
-import { AgentActivityPanel, MarkdownContent, MultiRenderer, type ToolCallRecord } from '@/components/shared';
+import { ToolCallBlock, MarkdownContent, MultiRenderer, type ToolCallRecord } from '@/components/shared';
 import { useConfigStore } from '@/store/configStore';
 
 // Message interface duplicated from ChatApp.tsx to avoid circular dependency
@@ -68,14 +68,12 @@ export function MessageBubble({
               : 'bg-white/5 text-gray-200/90'
         }`}
       >
-        {/* 工具调用：折叠只看汇总和最新一步，展开看完整列表 */}
-        {msg.role === 'assistant' && ((msg.toolCalls && msg.toolCalls.length > 0) || (isLoading && isLastMessage)) && (
-          <div className="mb-1">
-            <AgentActivityPanel
-              toolCalls={msg.toolCalls}
-              thinking={isLoading && isLastMessage && !msg.content}
-              compact
-            />
+        {/* 工具调用列表：可展开查看详情 */}
+        {msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0 && (
+          <div className="space-y-1">
+            {msg.toolCalls.map((tc) => (
+              <ToolCallBlock key={tc.id} tc={tc} onAction={(text) => { onSetInput(text); onFocusInput(); }} />
+            ))}
           </div>
         )}
         {(msg.content || (msg.role === 'assistant' && isLoading && isLastMessage)) && (

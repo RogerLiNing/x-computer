@@ -7,6 +7,7 @@ const tools: LLMToolDef[] = [
   'x.get_app_logs',
   'capability.search',
   'capability.load',
+  'context.recall',
   'x.notify_user',
   'x.record_done',
   'x.schedule_run',
@@ -55,6 +56,7 @@ describe('filterToolsByPlan', () => {
   'x.get_app_logs',
   'capability.search',
       'capability.load',
+      'context.recall',
       'x.notify_user',
       'x.record_done',
       'x.schedule_run',
@@ -81,4 +83,10 @@ describe('filterToolsByPlan', () => {
   it('allows every tool when advanced tools are enabled', () => {
     expect(filterToolsByPlan(tools, ['advanced_tools'])).toEqual(tools);
   });
+});
+
+it('lets basic users configure their mail without granting deletion or MCP', () => {
+  const mail = ['x.list_email_configs','x.set_email_config','x.list_email_imap_config','x.set_email_imap_config','x.check_email'];
+  const defs = [...mail,'x.delete_email_config','mcp.test.admin'].map(name => ({ name, description: '', parameters: {} }));
+  expect(filterToolsByPlan(defs, ['basic_features']).map(t => t.name)).toEqual(mail);
 });

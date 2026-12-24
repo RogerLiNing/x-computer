@@ -4,7 +4,7 @@ import { api } from '@/utils/api';
 
 export interface PersonalOutreachToast {
   id: string;
-  kind: 'follow_up' | 'morning_briefing' | 'evening_review' | 'event_report' | 'idle_care';
+  kind: 'follow_up' | 'morning_briefing' | 'evening_review' | 'event_report' | 'idle_care' | 'initiative';
   priority: 'low' | 'normal' | 'urgent';
   title: string;
   content: string;

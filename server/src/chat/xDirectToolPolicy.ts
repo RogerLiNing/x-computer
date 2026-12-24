@@ -10,6 +10,9 @@ export const X_DIRECT_PRELOADED_TOOLS = [
   'x.remove_scheduled_run',
   'read_recent_assistant_chat',
   'memory_search',
+  'goal.list',
+  'goal.upsert',
+  'calendar.list',
 ] as const;
 
 export function resolveRequestedTextArtifactPath(userMessage: string | undefined): string | undefined {
@@ -28,6 +31,13 @@ export function resolveRequestedTextArtifactPath(userMessage: string | undefined
 export function resolveIntentPreloadedTools(userMessage: string | undefined): string[] {
   const message = String(userMessage ?? '');
   const tools: string[] = [];
+  if (/邮箱|邮件|收件箱|收信|发信|smtp|imap|@qq\.com|x\.(?:set|list|check)_email/i.test(message)) {
+    tools.push('x.list_email_configs', 'x.list_email_imap_config');
+    if (/配置|设置|更新|修改|更换|添加|绑定|授权码|smtp|imap|x\.set_email/i.test(message)) {
+      tools.push('x.set_email_config', 'x.set_email_imap_config');
+    }
+    if (/收件箱|收信|查|读取|拉取|同步|刷新|更新|check_email/i.test(message)) tools.push('x.check_email');
+  }
   const send = /x\.send_(email|qq|whatsapp|telegram|discord|slack)\b/i.exec(message)?.[1]?.toLowerCase();
   if (send) tools.push(`x.send_${send}`);
   if (/发送|发给|发到|发条|发一(?:条|封)|发消息|发邮件|\bsend\b/i.test(message)) {
@@ -38,6 +48,8 @@ export function resolveIntentPreloadedTools(userMessage: string | undefined): st
     for (const [name, pattern] of channels) if (pattern.test(message) && !tools.includes(`x.send_${name}`)) tools.push(`x.send_${name}`);
   }
   if (/提醒|到时叫我|\bremind(?:er)?\b/i.test(message)) tools.push('x.schedule_reminder');
+  if (/目标|长期|计划推进|下一步|\bgoal\b/i.test(message)) tools.push('goal.list', 'goal.upsert');
+  if (/日程|日历|安排在|约在|\bcalendar\b/i.test(message)) tools.push('calendar.list', 'calendar.create', 'calendar.update');
   if (/空间|邀请码|\bspace\b|\binvite\b/i.test(message)) tools.push(...SPACE_TOOL_NAMES, ...SPACE_FILE_TOOL_NAMES);
   if (/安装|卸载|停用|启用|插件|扩展包|\bpackage\b|\binstall\b/i.test(message)) tools.push(...PACKAGE_TOOL_NAMES);
   if (/节点|服务器|挂机宝|\bnode\b|\bserver\b|派给|交给.*机器/i.test(message)) tools.push(...NODE_TOOL_NAMES);

@@ -114,6 +114,9 @@ export function useWebSocket() {
         useDigitalHumanStore.getState().setActivity('alert', 5000);
         notifyIncomingBotMessage('builtin-x');
         break;
+      case 'x2050_updated':
+        window.dispatchEvent(new CustomEvent('x:x2050-updated', { detail: msg.data }));
+        break;
       case 'notification_updated':
       case 'notification_created':
         window.dispatchEvent(new Event('x:notifications-refresh'));
@@ -186,7 +189,7 @@ export function useWebSocket() {
 
       case 'qq_channel_message':
         window.dispatchEvent(new CustomEvent('x:qq-channel-message', { detail: msg.data }));
-        if (msg.data?.fromId && msg.data.fromId !== 'self') notifyIncomingBotMessage('channel-qq');
+        if (msg.data?.fromId && msg.data.fromId !== 'self') notifyIncomingBotMessage(msg.data.qqId ? 'channel-qq:'+msg.data.qqId : 'channel-qq');
         break;
 
       case 'im_group_created':

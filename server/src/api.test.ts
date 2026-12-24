@@ -61,6 +61,35 @@ describe('API', () => {
       expect(res.body).not.toHaveProperty('tasks');
       expect(res.body).not.toHaveProperty('auditEntries');
     });
+
+    it('放行与请求 Host 相同的前端 Origin', async () => {
+      const res = await request(app)
+        .get('/api/health')
+        .set('Host', 'x-computer.itoolcloud.cn')
+        .set('Origin', 'https://x-computer.itoolcloud.cn');
+      expect(res.status).toBe(200);
+      expect(res.headers['access-control-allow-origin']).toBe('https://x-computer.itoolcloud.cn');
+    });
+
+    it('拒绝其他站点的 Origin', async () => {
+      const res = await request(app)
+        .get('/api/health')
+        .set('Host', 'x-computer.itoolcloud.cn')
+        .set('Origin', 'https://evil.example');
+      expect(res.status).toBe(200);
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+
+    it('预检请求放行同 Host 的 Origin 并允许凭证', async () => {
+      const res = await request(app)
+        .options('/api/health')
+        .set('Host', 'x-computer.itoolcloud.cn')
+        .set('Origin', 'https://x-computer.itoolcloud.cn')
+        .set('Access-Control-Request-Method', 'GET');
+      expect(res.status).toBe(204);
+      expect(res.headers['access-control-allow-origin']).toBe('https://x-computer.itoolcloud.cn');
+      expect(res.headers['access-control-allow-credentials']).toBe('true');
+    });
   });
 
   describe('GET /api/subscriptions/plans', () => {
@@ -577,6 +606,126 @@ describe('API', () => {
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
     });
+    it('创建 TTL 安全文件夹并在 list 中暴露 ttlSeconds / expiresAt', async () => {
+      const mkdirRes = await anonAgent
+        .post('/api/fs/mkdir')
+        .send({ path: '/安全箱', ttlSeconds: 300 });
+      expect(mkdirRes.status).toBe(200);
+      expect(mkdirRes.body.ttl?.ttlSeconds).toBe(300);
+
+      const writeRes = await anonAgent
+        .post('/api/fs/write')
+        .send({ path: '/安全箱/secret.txt', content: '敏感内容' });
+      expect(writeRes.status).toBe(200);
+
+      const listParent = await anonAgent.get('/api/fs').query({ path: '/' });
+      expect(listParent.status).toBe(200);
+      const dir = listParent.body.entries.find((e: { name: string }) => e.name === '安全箱');
+      expect(dir?.ttlSeconds).toBe(300);
+
+      const listInside = await anonAgent.get('/api/fs').query({ path: '/安全箱' });
+      expect(listInside.status).toBe(200);
+      expect(listInside.body.ttl?.ttlSeconds).toBe(300);
+      const file = listInside.body.entries.find((e: { name: string }) => e.name === 'secret.txt');
+      expect(file?.expiresAt).toBeTruthy();
+      expect(file?.ttlSeconds).toBe(300);
+    });
+    it('ttlSeconds 过小返回 400', async () => {
+      const res = await anonAgent
+        .post('/api/fs/mkdir')
+        .send({ path: '/bad-ttl', ttlSeconds: 10 });
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe('GET /api/fs/ttl-presets', () => {
+    it('返回预设列表', async () => {
+      const res = await anonAgent.get('/api/fs/ttl-presets');
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body.presets)).toBe(true);
+      expect(res.body.presets.length).toBeGreaterThan(0);
+      expect(res.body.minSeconds).toBe(60);
+    });
+  });
+
+  describe('GET /api/fs/download Range', () => {
+    it('返回 Accept-Ranges 并支持字节续传', async () => {
+      await anonAgent.post('/api/fs/write').send({ path: '/range-demo.txt', content: 'ABCDEFGHIJ' });
+      const full = await anonAgent.get('/api/fs/download').query({ path: '/range-demo.txt' });
+      expect(full.status).toBe(200);
+      expect(full.headers['accept-ranges']).toBe('bytes');
+      expect(full.text).toBe('ABCDEFGHIJ');
+
+      const partial = await anonAgent
+        .get('/api/fs/download')
+        .query({ path: '/range-demo.txt' })
+        .set('Range', 'bytes=3-6');
+      expect(partial.status).toBe(206);
+      expect(partial.headers['content-range']).toMatch(/bytes 3-6\/10/);
+      expect(partial.text).toBe('DEFG');
+    });
+  });
+
+  describe('POST /api/fs/archive', () => {
+    it('打包多个文件后可用 Range 下载 zip', async () => {
+      await anonAgent.post('/api/fs/write').send({ path: '/pack-a.txt', content: 'aaa' });
+      await anonAgent.post('/api/fs/write').send({ path: '/pack-b.txt', content: 'bbb' });
+      const created = await anonAgent
+        .post('/api/fs/archive')
+        .send({ paths: ['/pack-a.txt', '/pack-b.txt'], fileName: 'demo' });
+      expect(created.status).toBe(200);
+      expect(created.body.id).toBeTruthy();
+      expect(created.body.fileName).toBe('demo.zip');
+      expect(created.body.entryCount).toBe(2);
+
+      const dl = await anonAgent.get(`/api/fs/archive/${created.body.id}`);
+      expect(dl.status).toBe(200);
+      expect(dl.headers['content-type']).toMatch(/zip/);
+      expect(dl.headers['accept-ranges']).toBe('bytes');
+      expect(Number(dl.headers['content-length'])).toBe(created.body.size);
+
+      const ranged = await anonAgent
+        .get(`/api/fs/archive/${created.body.id}`)
+        .set('Range', 'bytes=0-3')
+        .buffer(true)
+        .parse((res: NodeJS.ReadableStream, cb: (err: Error | null, body: Buffer) => void) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer | string) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+          res.on('end', () => cb(null, Buffer.concat(chunks)));
+        });
+      expect(ranged.status).toBe(206);
+      expect(ranged.headers['content-range']).toMatch(/^bytes 0-3\//);
+      expect(Buffer.isBuffer(ranged.body) ? ranged.body.length : 0).toBe(4);
+    });
+
+    it('空 paths 返回 400', async () => {
+      const res = await anonAgent.post('/api/fs/archive').send({ paths: [] });
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe('POST /api/fs/compress & extract', () => {
+    it('压缩后再解压可还原文件', async () => {
+      await anonAgent.post('/api/fs/write').send({ path: '/c1.txt', content: 'one' });
+      await anonAgent.post('/api/fs/write').send({ path: '/c2.txt', content: 'two' });
+      const zipRes = await anonAgent
+        .post('/api/fs/compress')
+        .send({ paths: ['/c1.txt', '/c2.txt'], dest: '/pair.zip' });
+      expect(zipRes.status).toBe(200);
+      expect(zipRes.body.path).toBe('/pair.zip');
+      expect(zipRes.body.entryCount).toBe(2);
+
+      const extractRes = await anonAgent
+        .post('/api/fs/extract')
+        .send({ archive: '/pair.zip', dest: '/pair-out' });
+      expect(extractRes.status).toBe(200);
+      expect(extractRes.body.entryCount).toBe(2);
+
+      const a = await anonAgent.get('/api/fs/read').query({ path: '/pair-out/c1.txt' });
+      const b = await anonAgent.get('/api/fs/read').query({ path: '/pair-out/c2.txt' });
+      expect(a.body.content).toBe('one');
+      expect(b.body.content).toBe('two');
+    });
   });
 
   describe('GET /api/fs/stat', () => {
@@ -1086,6 +1235,18 @@ describe('API', () => {
         .send({ name: '创意讨论群' });
       expect(res.status).toBe(200);
       expect(res.body.group.name).toBe('创意讨论群');
+    });
+
+    it('GET /api/calendar/events 列出当前用户的本地日程', async () => {
+      const cookie = await app.locals.sessions.createCookie(TEST_USER);
+      const created = await request(app)
+        .post('/api/calendar/events')
+        .set('Cookie', cookie)
+        .send({ title: '牙医', startTime: Date.now() + 3600_000 });
+      expect(created.status).toBe(201);
+      const listed = await request(app).get('/api/calendar/events').set('Cookie', cookie);
+      expect(listed.status).toBe(200);
+      expect(listed.body.some((event: { title: string }) => event.title === '牙医')).toBe(true);
     });
 
     it('DELETE /api/groups/:id 删除群组', async () => {

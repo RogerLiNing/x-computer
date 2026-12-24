@@ -32,7 +32,7 @@ import type { MiniAppLogStore } from '../miniAppLogStore.js';
 import { callLLM, callLLMWithTools, callLLMGenerateImage, type LLMToolDef } from '../chat/chatService.js';
 import { resolveLLMCredentials } from '../llm/credentialResolver.js';
 import { serverLogger } from '../observability/ServerLogger.js';
-import { getModelVisibleSkills, getDiscoveredSkills, getSkillContentByName, deleteSkill } from '../skills/discovery.js';
+import { getModelVisibleSkills, getDiscoveredSkills, getSkillContentByName, readSkillSidecar, deleteSkill } from '../skills/discovery.js';
 import { installFromSkillHub, installFromUrl, searchSkillHub } from '../skills/install.js';
 import { getSkillToolsToRegister } from '../skills/skillTools.js';
 import { addMessage as addXProactiveMessage, markRead as markXProactiveRead } from '../x/XProactiveMessages.js';
@@ -65,11 +65,15 @@ import { decodeHtmlEntities } from './tools/utils.js';
 import { fileDefinitions, createFileHandlers } from './tools/file/index.js';
 import { officeDefinitions, createOfficeHandlers } from './tools/office.js';
 import { reminderDefinition,createReminderHandler } from './tools/reminder.js';
+import { goalToolDefinitions, createGoalToolHandlers } from './tools/goals.js';
+import { calendarToolDefinitions, createCalendarToolHandlers } from './tools/calendarTools.js';
 import { spaceToolDefinitions, createSpaceHandlers } from './tools/space.js';
 import { withSpaceFolders } from '../spaces/SpaceAwareFS.js';
 import { grepDefinition, createGrepHandler } from './tools/grep.js';
+import { webFetchDefinition, webFetch } from './tools/webFetch.js';
 import { webSearchDefinition, createWebSearchHandler } from './tools/webSearch.js';
 import { httpRequestDefinition, createHttpRequestHandler } from './tools/httpRequest.js';
+import { contextRecallDefinition, createContextRecallHandler } from './tools/contextRecall.js';
 import { assertPublicHttpUrl, safeFetch } from '../security/ssrf.js';
 import { htmlParserDefinition, createHtmlParserHandler } from './tools/htmlParser.js';
 import { jsonParserDefinition, createJsonParserHandler } from './tools/jsonParser.js';
@@ -463,6 +467,18 @@ async function loadLLMConfig(getConfig: (userId: string, key: string) => string 
   }
 }
 
+async function imageModelConfig(ctx: ExecutionContext | undefined, edit: boolean) {
+  const config = ctx?.userId && ctx.getConfig
+    ? await loadLLMConfig(ctx.getConfig, ctx.userId)
+    : loadDefaultConfig().llm_config;
+  const defaults = config?.defaultByModality;
+  const selection = (edit && defaults?.image_edit) || defaults?.image;
+  if (!selection) return ctx?.llmConfig;
+  const provider = config?.providers?.find(p => p.id === selection.providerId);
+  if (!provider) return undefined;
+  return { ...selection, baseUrl: provider.baseUrl, apiKey: provider.apiKey };
+}
+
 async function saveLLMConfig(setConfig: (userId: string, key: string, value: string) => void | Promise<void>, userId: string, config: LLMConfigStored): Promise<void> {
   const r = setConfig(userId, LLM_CONFIG_KEY, JSON.stringify(config));
   if (r instanceof Promise) await r;
@@ -737,6 +753,11 @@ export class ToolExecutor {
       return withSpaceFolders(sandbox.sandboxFS, uid, this.db, this.userSandboxManager.getBasePath());
     }
     return this.sandboxFS;
+  }
+
+  /** 与工具执行使用同一套用户/智能体沙箱，供超长结果外置。 */
+  sandboxFSFor(context?: ExecutionContext): Promise<SandboxFS | undefined> {
+    return this.resolveFS(context);
   }
 
   // ── Public API ───────────────────────────────────────────
@@ -1121,13 +1142,13 @@ export class ToolExecutor {
         name: 'llm.generate_image',
         displayName: '生成图片',
         description:
-          '生成图片并可选保存到沙箱。默认使用大模型配置中的图像模态。传 1–3 张参考图（reference_images 沙箱路径）且使用 DashScope 时，会走千问图像编辑模型以保持人物一致、多图融合等。仅当保存路径在 apps/ 下且设置→多媒体开启「图片生成使用 fal」时用 fal FLUX。',
+          '生成图片并可选保存到沙箱。默认使用大模型配置中的图像模态。传 1–3 张参考图（reference_images 沙箱路径）时，会走 OpenRouter 或 DashScope 图像编辑模型以保持人物一致、多图融合等。仅当保存路径在 apps/ 下且设置→多媒体开启「图片生成使用 fal」时用 fal FLUX。',
         domain: ['chat', 'agent', 'office'],
         riskLevel: 'low',
         parameters: [
           { name: 'prompt', type: 'string', description: '图片描述或编辑指令（如：图1中的人物在教室中教学；游戏资源用 fal 时可加 pixel art, top-down view）', required: true },
           { name: 'path', type: 'string', description: '可选，保存到沙箱的相对路径，如 创作/xxx/image_01.png、apps/<id>/assets/icon.png', required: false },
-          { name: 'reference_images', type: 'array', description: '可选，1–3 张参考图：沙箱路径（如 创作/xxx.png）或公网 URL（http(s)），仅 DashScope 支持，用于人物一致、风格迁移、多图融合等', required: false },
+          { name: 'reference_images', type: 'array', description: '可选，1–3 张参考图：沙箱路径（如 创作/xxx.png）或公网 URL（http(s)），支持 OpenRouter 或 DashScope，用于人物一致、风格迁移、多图融合等', required: false },
         ],
         requiredPermissions: [],
       },
@@ -1164,45 +1185,12 @@ export class ToolExecutor {
           }
         }
         // 使用大模型配置中的图像模态（设置里选的图片模型）
-        let llmConfig = ctx?.llmConfig;
-        const uid = ctx?.userId;
-        const getConfig = ctx?.getConfig;
-        if (uid && getConfig) {
-          const raw = await getConfigValue(getConfig, uid, 'llm_config');
-          if (raw) {
-            try {
-              const config = JSON.parse(raw) as {
-                providers?: Array<{ id: string; baseUrl?: string; apiKey?: string }>;
-                defaultByModality?: {
-                  image?: { providerId: string; modelId: string };
-                  image_edit?: { providerId: string; modelId: string };
-                };
-              };
-              const useImageEdit = refPaths.length >= 1 && refPaths.length <= 3;
-              const imageSel = config.defaultByModality?.image;
-              const imageEditSel = config.defaultByModality?.image_edit;
-              const sel = useImageEdit && imageEditSel ? imageEditSel : imageSel;
-              const providerId = sel?.providerId ?? config.providers?.[0]?.id;
-              const modelId = sel?.modelId ?? '__custom__';
-              const provider = config.providers?.find((p) => p.id === providerId);
-              if (providerId && modelId && provider) {
-                llmConfig = {
-                  providerId,
-                  modelId,
-                  baseUrl: provider?.baseUrl,
-                  apiKey: provider?.apiKey,
-                };
-              }
-            } catch {
-              // 解析失败则继续用 ctx.llmConfig
-            }
-          }
-        }
+        const llmConfig = await imageModelConfig(ctx, refPaths.length > 0);
         if (!llmConfig?.providerId || !llmConfig?.modelId) {
           return { ok: false, error: '未配置大模型（请在设置→大模型中配置并选择图像模态的模型），无法生成图片' };
         }
         let referenceImageUrls: string[] | undefined;
-        if (refPaths.length >= 1 && refPaths.length <= 3 && (llmConfig.baseUrl || '').includes('dashscope.aliyuncs.com')) {
+        if (refPaths.length > 0) {
           const fs = await this.resolveFS(ctx);
           const resolved: string[] = [];
           for (const p of refPaths) {
@@ -1221,7 +1209,8 @@ export class ToolExecutor {
               }
             }
           }
-          if (resolved.length > 0) referenceImageUrls = resolved;
+          if (resolved.length !== refPaths.length) return {ok:false,error:'未能读取全部参考图'};
+          referenceImageUrls = resolved;
         }
         try {
           const result = await callLLMGenerateImage({
@@ -1234,6 +1223,7 @@ export class ToolExecutor {
             ...(referenceImageUrls ? { referenceImageUrls } : {}),
           });
           const images = result?.images ?? [];
+          if (!images.length) return {ok:false,error:'模型没有返回图片'};
           if (savedPath && savedPath.length > 0 && images.length > 0) {
             const fs = await this.resolveFS(ctx);
             if (fs) {
@@ -1269,7 +1259,7 @@ export class ToolExecutor {
         name: 'llm.edit_image',
         displayName: '编辑图片',
         description:
-          '根据 1–3 张参考图与编辑指令生成或编辑图片，用于保持人物一致、多图融合、风格迁移、修改画面等。使用大模型配置中的「图生图/图像编辑」模型（仅 DashScope 千问图像编辑系列支持）。与 llm.generate_image 区别：本工具必须提供参考图；纯文生图请用 llm.generate_image。',
+          '根据 1–3 张参考图与编辑指令生成或编辑图片，用于保持人物一致、多图融合、风格迁移、修改画面等。使用大模型配置中的「图生图/图像编辑」模型（支持 OpenRouter 或 DashScope）。与 llm.generate_image 区别：本工具必须提供参考图；纯文生图请用 llm.generate_image。',
         domain: ['chat', 'agent', 'office'],
         riskLevel: 'low',
         parameters: [
@@ -1295,32 +1285,9 @@ export class ToolExecutor {
         }
         const savedPath = input.path != null ? String(input.path).trim() : undefined;
 
-        let llmConfig = ctx?.llmConfig;
-        const uid = ctx?.userId;
-        const getConfig = ctx?.getConfig;
-        if (uid && getConfig) {
-          const raw = await getConfigValue(getConfig, uid, 'llm_config');
-          if (raw) {
-            try {
-              const config = JSON.parse(raw) as {
-                providers?: Array<{ id: string; baseUrl?: string; apiKey?: string }>;
-                defaultByModality?: { image_edit?: { providerId: string; modelId: string }; image?: { providerId: string; modelId: string } };
-              };
-              const imageEditSel = config.defaultByModality?.image_edit ?? config.defaultByModality?.image;
-              const providerId = imageEditSel?.providerId ?? config.providers?.[0]?.id;
-              const modelId = imageEditSel?.modelId ?? '__custom__';
-              const provider = config.providers?.find((p) => p.id === providerId);
-              if (providerId && modelId && provider) {
-                llmConfig = { providerId, modelId, baseUrl: provider?.baseUrl, apiKey: provider?.apiKey };
-              }
-            } catch {}
-          }
-        }
+        const llmConfig = await imageModelConfig(ctx, true);
         if (!llmConfig?.providerId || !llmConfig?.modelId) {
           return { ok: false, error: '未配置图生图模型（设置→大模型→图生图/图像编辑），无法编辑图片' };
-        }
-        if (!(llmConfig.baseUrl || '').includes('dashscope.aliyuncs.com')) {
-          return { ok: false, error: 'llm.edit_image 当前仅支持 DashScope（阿里千问图像编辑）；请在图生图模态下选择 DashScope 并配置模型' };
         }
 
         const fs = await this.resolveFS(ctx);
@@ -1354,6 +1321,7 @@ export class ToolExecutor {
             referenceImageUrls: dataUrls,
           });
           const images = result?.images ?? [];
+          if (!images.length) return {ok:false,error:'模型没有返回图片'};
           if (savedPath && savedPath.length > 0 && images.length > 0 && fs) {
             const outPath = savedPath.includes('..') ? '图片/edited.png' : savedPath;
             const img = images[0];
@@ -1673,6 +1641,12 @@ export class ToolExecutor {
     }
     this.register(reminderDefinition,createReminderHandler(this.db));
     if (this.db) {
+      const goalHandlers = createGoalToolHandlers(this.db);
+      for (const def of goalToolDefinitions) this.register(def, goalHandlers[def.name]!);
+      const calendarHandlers = createCalendarToolHandlers(this.db);
+      for (const def of calendarToolDefinitions) this.register(def, calendarHandlers[def.name]!);
+    }
+    if (this.db) {
       const spaceHandlers = createSpaceHandlers(this.db, { basePath: this.userSandboxManager?.getBasePath() });
       for (const def of spaceToolDefinitions) this.register(def, spaceHandlers[def.name]);
     }
@@ -1683,8 +1657,10 @@ export class ToolExecutor {
       if (handler) this.register(def, handler);
     }
     this.register(grepDefinition, createGrepHandler(deps));
+    this.register(webFetchDefinition, webFetch);
     this.register(webSearchDefinition, createWebSearchHandler(deps));
     this.register(httpRequestDefinition, createHttpRequestHandler(deps));
+    this.register(contextRecallDefinition, createContextRecallHandler(deps));
     this.register(htmlParserDefinition, createHtmlParserHandler(deps));
     this.register(jsonParserDefinition, createJsonParserHandler(deps));
     this.register(shellRunDefinition, createShellRunHandler(deps));
@@ -2160,7 +2136,7 @@ export class ToolExecutor {
       {
         name: 'skill.load',
         description:
-          '按名称加载一个 Skill 的完整说明与工作流到当前上下文。当任务匹配系统提示中「已发现 Skills」下某条时，调用本工具传入该 skill 的 name，即可将 SKILL.md 正文注入对话；随后请按该 Skill 的说明执行。',
+          '按名称加载一个 Skill 的完整说明与工作流到当前上下文。当任务匹配系统提示中的 Skills 列表时，直接调用本工具并传入该 skill 的 name，即可将 SKILL.md 正文注入对话；随后请按该 Skill 的说明执行。',
         domain: ['chat', 'agent', 'office'],
         riskLevel: 'low',
         parameters: [{ name: 'name', type: 'string', description: 'Skill 名称（与「已发现 Skills」列表中的 name 一致）', required: true }],
@@ -2179,11 +2155,13 @@ export class ToolExecutor {
           };
         }
         const skillPath = `skills/${skill.dirName}`;
+        const adaptation = readSkillSidecar(name, 'X-COMPUTER.md', userId)?.trim();
         const block = [
           `<skill_content name="${skill.name}">`,
           `# Skill: ${skill.name}`,
           '',
           skill.content.trim(),
+          ...(adaptation ? ['', '## X-Computer 适配说明', '', adaptation] : []),
           '',
           `## Skill 所在位置（沙箱内）`,
           `- **目录路径**: \`${skillPath}/\`（相对沙箱根）`,

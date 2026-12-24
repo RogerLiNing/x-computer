@@ -12,6 +12,17 @@ describe('expandSkillCommand', () => {
     expect(out[0].content).toBe('s');
   });
 
+  it('appends X-Computer adaptation notes when a sidecar exists', () => {
+    const out = expandSkillCommand(
+      [{ role: 'user', content: '/skill:pdf-tools' }],
+      'u',
+      load,
+      () => '在 X-Computer 中用 skill.load 加载。',
+    );
+    expect(out[0].content).toContain('X-Computer 适配说明');
+    expect(out[0].content).toContain('skill.load');
+  });
+
   it('tells the model when the skill is missing and leaves ordinary messages alone', () => {
     const missing = expandSkillCommand([{ role: 'user', content: '/skill:nope 做事' }], 'u', load);
     expect(missing[0].content).toContain('没有这个 Skill');

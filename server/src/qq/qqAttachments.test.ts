@@ -82,3 +82,10 @@ describe('QQ 附件', () => {
     expect(describeQQMessage(`帮我看看 ${text}`, [attachment], [])).toBe('帮我看看\n[对方发来文件「记录.docx」，这里不会自动保存]');
   });
 });
+
+it('recognizes application/pdf and text/csv attachments as returned by the SDK',()=>{
+  for (const type of ['application','text']) {
+    expect(extractQQAttachments([{type,url:FILE_URL,name:'a.pdf'}])[0]?.kind).toBe('file');
+    expect(describeQQMessage('<'+type+',url='+FILE_URL+'>',[],[])).toBe('');
+  }
+});

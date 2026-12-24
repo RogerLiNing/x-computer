@@ -1,6 +1,7 @@
 import { deepSeekApiType, resolveLlmApiType } from '@shared/index';
 import { ScheduledRuns } from './ScheduledRuns';
 import { PersonalAgentSettingsTab } from './PersonalAgentSettingsTab';
+import { MemorySettingsTab } from './MemorySettingsTab';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { Shield, Zap, Monitor, Bot, Info, Plus, Trash2, Key, Package, FileText, ChevronDown, ChevronRight, RefreshCw, Plug, Globe, Terminal, Copy, ChevronUp, Sparkles, Music2, User, Mail, MessageSquare, Pencil, Search, Server, Edit, TestTube, CreditCard, ExternalLink, Wrench, CheckCircle, ToggleRight, BarChart2, Webhook as WebhookIcon, Clock, Activity, Link, Users, ShieldAlert, Bell, Send, Brain, Keyboard, Code, History, Loader2, Eye, AlertTriangle } from 'lucide-react';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
@@ -25,13 +26,14 @@ import { clearAllLocalData } from '@/utils/clearOnLogout';
 import { fetchAndApplyUserConfig, getCloudConfigSnapshot } from '@/utils/applyUserConfig';
 import { DISPLAY_TIMEZONE } from '@/constants/datetime';
 import { WALLPAPERS } from '@/brand/wallpapers';
+import { isUnlimitedLimit } from '@/utils/quotaLimits';
 
 interface Props {
   windowId: string;
   metadata?: Record<string, unknown>;
 }
 
-type SettingsTab = 'general' | 'account' | 'profile' | 'apps' | 'about' | 'ai' | 'models' | 'mcp' | 'skills' | 'shortcuts' | 'tools' | 'media' | 'channels' | 'security' | 'servers' | 'logs' | 'flags' | 'usage' | 'webhooks' | 'schedules' | 'health' | 'hooks' | 'council' | 'auditlog' | 'templates' | 'announcements' | 'systemprompts' | 'snippets' | 'history' | 'heartbeat' | 'personal' | 'search';
+type SettingsTab = 'general' | 'account' | 'profile' | 'apps' | 'about' | 'ai' | 'models' | 'mcp' | 'skills' | 'shortcuts' | 'tools' | 'media' | 'channels' | 'security' | 'servers' | 'logs' | 'flags' | 'usage' | 'webhooks' | 'schedules' | 'health' | 'hooks' | 'council' | 'auditlog' | 'templates' | 'announcements' | 'systemprompts' | 'snippets' | 'history' | 'heartbeat' | 'personal' | 'memory' | 'search';
 
 /** 订阅与额度摘要：显示当前套餐、使用量，并提供开通/管理入口 */
 function SubscriptionSummarySection(props: { onOpenSubscription: () => void }) {
@@ -59,17 +61,18 @@ function SubscriptionSummarySection(props: { onOpenSubscription: () => void }) {
     return () => { cancelled = true; };
   }, []);
 
-  const formatBytes = (bytes: number): string => {
-    if (bytes === Infinity || bytes === -1) return t('subscription.unlimited');
-    if (bytes === 0) return '0 B';
+  const formatBytes = (bytes: number | null): string => {
+    if (isUnlimitedLimit(bytes)) return t('subscription.unlimited');
+    const value = Number(bytes) || 0;
+    if (value === 0) return '0 B';
     const k = 1024;
     const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+    const i = Math.floor(Math.log(value) / Math.log(k));
+    return Math.round(value / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
   };
 
-  const formatNum = (n: number): string =>
-    n === Infinity || n === -1 ? t('subscription.unlimited') : n.toLocaleString();
+  const formatNum = (n: number | null): string =>
+    isUnlimitedLimit(n) ? t('subscription.unlimited') : (Number(n) || 0).toLocaleString();
 
   if (loading) {
     return (
@@ -96,8 +99,8 @@ function SubscriptionSummarySection(props: { onOpenSubscription: () => void }) {
   const planLabel = data.subscription
     ? (data.subscription.planId === 'trial' ? t('subscription.freeTrial') : t(`subscription.${data.subscription.planId}`))
     : t('subscription.freePlan');
-  const pct = (cur: number, lim: number) =>
-    lim === Infinity || lim === -1 ? 0 : Math.min((cur / lim) * 100, 100);
+  const pct = (cur: number, lim: number | null) =>
+    isUnlimitedLimit(lim) || !Number(lim) ? 0 : Math.min((Number(cur) / Number(lim)) * 100, 100);
 
   return (
     <div className="rounded-lg border border-white/10 bg-white/5 p-4 space-y-3">
@@ -147,7 +150,7 @@ function SubscriptionSummarySection(props: { onOpenSubscription: () => void }) {
         <div>
           <div className="flex justify-between text-[11px] text-desktop-muted mb-0.5">
             <span>{t('subscription.concurrentTasks')}</span>
-            <span>{data.usage.tasks} / {formatNum(data.limits.concurrentTasksLimit)}</span>
+            <span>{formatNum(data.usage.tasks)} / {formatNum(data.limits.concurrentTasksLimit)}</span>
           </div>
           <div className="h-1.5 bg-white/5 rounded-full overflow-hidden">
             <div
@@ -2322,6 +2325,7 @@ export function SettingsApp({ windowId, metadata }: Props) {
     { id: 'search', labelKey: 'settings.searchTab', icon: Globe },
     { id: 'schedules', labelKey: 'settings.scheduledJobs', icon: Clock },
     { id: 'personal', labelKey: 'settings.personalAgent', icon: Sparkles },
+    { id: 'memory', labelKey: 'settings.memory', icon: Brain },
     { id: 'heartbeat', labelKey: 'settings.heartbeatChecklist', icon: Activity },
     { id: 'about', labelKey: 'settings.about', icon: Info },
 
@@ -2549,6 +2553,10 @@ export function SettingsApp({ windowId, metadata }: Props) {
 
         {tab === 'personal' && (
           <PersonalAgentSettingsTab />
+        )}
+
+        {tab === 'memory' && (
+          <MemorySettingsTab />
         )}
 
         {tab === 'heartbeat' && (
@@ -8334,6 +8342,11 @@ function ServerManagementSettings() {
               </h3>
             </div>
             <div className="px-6 py-4 space-y-4 max-h-[70vh] overflow-y-auto">
+              {error && (
+                <div className="px-3 py-2 rounded-lg bg-red-500/15 border border-red-500/30 text-xs text-red-300">
+                  {error}
+                </div>
+              )}
               <div>
                 <label className="block text-xs text-desktop-muted mb-1.5">服务器名称 *</label>
                 <input

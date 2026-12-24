@@ -8,6 +8,19 @@ import { TopicNotes } from './TopicNotes.js';
 import type { VectorStore, VectorEntry } from './vectorStore.js';
 
 const MEMORY_DIR = 'memory';
+/** 关键词召回默认回看的本地自然日数。关系式对话要能捞回几天前的事，不能只看最近两天。 */
+export const DEFAULT_MEMORY_RECALL_DAYS = 30;
+export const MAX_MEMORY_RECALL_DAYS = 90;
+
+export function clampMemoryRecallDays(days: unknown): number {
+  const parsed = typeof days === 'number' ? days : parseInt(String(days ?? ''), 10);
+  if (!Number.isFinite(parsed)) return DEFAULT_MEMORY_RECALL_DAYS;
+  return Math.min(MAX_MEMORY_RECALL_DAYS, Math.max(1, Math.floor(parsed)));
+}
+
+function localDateKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
 const MEMORY_FILE = 'memory/MEMORY.md';
 /** 从对话中学习到的规则与偏好，会注入到主脑系统提示中，随对话不断丰富 */
 export const LEARNED_PROMPT_FILE = 'memory/LEARNED_PROMPT.md';
@@ -111,10 +124,14 @@ export class MemoryService {
     await this.fs.writeOverwrite(statusPath(workspaceId), JSON.stringify(next));
   }
 
-  /** 追加到当日 Daily（若内容质量不足则跳过，避免无用记忆） */
+  /** 追加到当日 Daily。对话轮次日志始终保留；其它内容仍按质量过滤。 */
   async appendDaily(content: string): Promise<void> {
-    if (!isWorthRemembering(content)) return;
-    const date = new Date().toISOString().slice(0, 10);
+    const trimmed = content.trim();
+    if (!trimmed) return;
+    const isTurnLog = /^\[对话\] 用户:/.test(trimmed);
+    if (!isTurnLog && !isWorthRemembering(trimmed)) return;
+    const now = new Date();
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const path = dailyPath(date);
     let existing = '';
     try {
@@ -122,10 +139,10 @@ export class MemoryService {
     } catch {
       /* 文件不存在 */
     }
-    // 避免记录完全重复的内容（精确匹配近期条目）
-    if (existing.includes(content)) return;
-    const sep = existing.endsWith('\n') ? '' : '\n';
-    await this.fs.write(path, existing + sep + `\n---\n${new Date().toISOString()}\n${content}`);
+    // 对话轮次按次追加；其它记忆避免写入完全相同的内容
+    if (!isTurnLog && existing.includes(content)) return;
+    const block = `---\n${new Date().toISOString()}\n${content}`;
+    await this.fs.write(path, existing ? block : `\n${block}`);
   }
 
   /** 读取某日 Daily */
@@ -135,6 +152,33 @@ export class MemoryService {
     } catch {
       return '';
     }
+  }
+
+  async hasMemoryDir(): Promise<boolean> {
+    return this.fs.exists(MEMORY_DIR);
+  }
+
+  async listMemoryDir(): Promise<string[]> {
+    if (!(await this.fs.exists(MEMORY_DIR))) return [];
+    const entries = await this.fs.list(MEMORY_DIR);
+    return entries.filter((entry) => entry.type === 'file').map((entry) => entry.name);
+  }
+
+  /** 读取允许出现在用户备份里的记忆文件；不存在时返回 null。 */
+  async readMemoryPath(relPath: string): Promise<string | null> {
+    const normalized = relPath.replace(/\\/g, '/');
+    const allowed =
+      normalized === MEMORY_FILE ||
+      normalized === LEARNED_PROMPT_FILE ||
+      normalized === BASE_PROMPT_FILE ||
+      normalized === EVOLVED_CORE_PROMPT_FILE ||
+      normalized === ASSISTANT_PROMPT_FILE ||
+      normalized === 'memory/archive.md' ||
+      /^memory\/\d{4}-\d{2}-\d{2}\.md$/.test(normalized) ||
+      /^memory\/topics\/[a-z0-9一-鿿][a-z0-9一-鿿_-]{0,62}\.md$/i.test(normalized);
+    if (!allowed) throw new Error('不能读取这个记忆路径');
+    if (!(await this.fs.exists(normalized))) return null;
+    return this.fs.read(normalized);
   }
 
   /** 读取长期记忆 MEMORY.md */
@@ -284,7 +328,7 @@ export class MemoryService {
    * 关键词召回（无向量时）：从 MEMORY.md 与最近 days 天的 Daily 中做简单关键词匹配
    */
   async recallKeyword(query: string, options: { days?: number } = {}): Promise<string> {
-    const days = options.days ?? 2;
+    const days = clampMemoryRecallDays(options.days ?? DEFAULT_MEMORY_RECALL_DAYS);
     const keywords = query
       .replace(/[^\w\u4e00-\u9fff\s]/g, ' ')
       .split(/\s+/)
@@ -301,7 +345,7 @@ export class MemoryService {
     for (let i = 0; i < days; i++) {
       const d = new Date(today);
       d.setDate(d.getDate() - i);
-      const dateStr = d.toISOString().slice(0, 10);
+      const dateStr = localDateKey(d);
       const daily = await this.readDaily(dateStr);
       if (daily && (keywords.length === 0 || keywords.some((k) => daily.includes(k)))) {
         parts.push(`[${dateStr}]\n` + daily.slice(0, 1500));
@@ -414,7 +458,7 @@ export class MemoryService {
     } = {},
   ): Promise<string> {
     const {
-      days = 2,
+      days = DEFAULT_MEMORY_RECALL_DAYS,
       queryVector,
       topK = 5,
       useHybrid = false,

@@ -511,6 +511,31 @@ export class ScheduledOccurrenceService {
     await db.run("UPDATE scheduled_occurrences SET status=?,error=? WHERE id=? AND user_id=? AND cancelled=0 AND status IN ('queued','attached','needs_attention','channel_queued','channel_attached','channel_waiting')", [statusFor(JSON.parse(row.job_json),'needs_attention'),error, row.id, row.user_id]);
     await db.run("UPDATE scheduled_jobs SET enabled=0 WHERE user_id=? AND id IN (SELECT job_id FROM scheduled_occurrences WHERE id=? AND cancelled=0 AND status IN ('needs_attention','channel_waiting'))", [row.user_id, row.id]);
     this.refreshOutcomeNotice(row.user_id, noticeId);
+    const job = JSON.parse(row.job_json) as BackgroundJob;
+    const address = job.channelReply;
+    if (publicStatus(row.status) === 'needs_attention' || job.channelReplyVersion !== 2 ||
+        address?.channel !== 'qq' || address.targetType !== 'private' || !address.accountId ||
+        address.legacyUnbound || !this.options.sendChannelReply) return;
+
+    // Claim the warning separately so a resumed run can still deliver its final answer.
+    const token = randomUUID();
+    await db.run(`UPDATE scheduled_occurrences SET job_json=JSON_SET(job_json,'$.qqWarning',?)
+      WHERE id=? AND user_id=? AND cancelled=0 AND status='channel_waiting'
+      AND JSON_EXTRACT(job_json,'$.qqWarning') IS NULL`, [token,row.id,row.user_id]);
+    const active = async () => {
+      const claim = await db.queryOne<{job_json:string}>(`SELECT job_json FROM scheduled_occurrences
+        WHERE id=? AND user_id=? AND cancelled=0 AND status='channel_waiting'`, [row.id,row.user_id]);
+      if (!claim || JSON.parse(claim.job_json).qqWarning !== token) throw new SendExecutionDeniedError('提示已失效');
+    };
+    const message = questionPending ? '任务需要你确认，请打开 IM 原会话查看。'
+      : error.startsWith('本期模型调用次数已用完') ? '本期模型调用次数已用完，任务已暂停。额度恢复后请重新发送。'
+      : '这次请求未完成，请稍后重试或在 IM 原会话查看详情。';
+    try {
+      await active();
+      if (!await this.options.sendChannelReply(row.user_id,address,message,active)) console.warn('[QQ] warning not confirmed');
+    } catch (err) {
+      if (!(err instanceof SendExecutionDeniedError)) console.warn('[QQ] warning failed');
+    }
   }
   private async settle(userId: string, id: string, runId: string) {
     const run = await this.options.getRuns()!.get(userId, runId);

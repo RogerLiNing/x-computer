@@ -24,6 +24,7 @@ const VALID_TRIGGER_KINDS = new Set<Exclude<OutreachKind, 'event_report'>>([
   'evening_review',
   'follow_up',
   'idle_care',
+  'initiative',
 ]);
 
 const VALID_FEEDBACK = new Set<OutreachFeedback>(['helpful', 'snoozed', 'muted', 'dismissed']);

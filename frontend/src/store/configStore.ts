@@ -11,7 +11,7 @@ import {
 // ── Constants for desktop icon layout ───────────────────────
 
 export const DESKTOP_APP_ORDER: AppIdentifier[] = [
-  'file-manager', 'terminal', 'browser', 'chat', 'im', 'x', 'text-editor', 'settings',
+  'now', 'file-manager', 'terminal', 'browser', 'chat', 'im', 'x', 'text-editor', 'settings',
   'plugin-manager', 'digital-human', 'system-monitor', 'nodes', 'code-editor',
   'spreadsheet', 'email', 'calendar', 'canvas', 'diff',
   'quick-notes', 'pomodoro', 'world-clock', 'bookmarks', 'clipboard-manager', 'habit-tracker', 'password-generator', 'unit-converter', 'calculator', 'color-picker', 'dice-roller',

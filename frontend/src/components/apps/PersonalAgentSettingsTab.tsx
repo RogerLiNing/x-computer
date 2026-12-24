@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/utils/api';
+import { disableClosedPagePush, enableClosedPagePush, pushSupported } from '@/utils/webPush';
 import { openNotificationLink } from '@/utils/openNotificationLink';
 import {
   Bell,
@@ -23,6 +24,7 @@ const KIND_LABEL: Record<string, string> = {
   evening_review: '晚间复盘',
   event_report: '动态汇报',
   idle_care: '闲时关怀',
+  initiative: '主动帮忙',
 };
 
 function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
@@ -104,12 +106,12 @@ export function PersonalAgentSettingsTab() {
     }
   };
 
-  const handleTrigger = async (kind: 'morning_briefing' | 'evening_review' | 'follow_up' | 'idle_care') => {
+  const handleTrigger = async (kind: 'morning_briefing' | 'evening_review' | 'follow_up' | 'idle_care' | 'initiative') => {
     setTriggering(kind);
     try {
-      await api.personalAgentTrigger(kind);
+      const result = await api.personalAgentTrigger(kind);
       await load();
-      showToast(`已触发「${KIND_LABEL[kind]}」主动触达`);
+      showToast(result.record ? `已触发「${KIND_LABEL[kind]}」主动触达` : `本轮没有需要发出的「${KIND_LABEL[kind]}」`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '触发失败');
     } finally {
@@ -118,10 +120,31 @@ export function PersonalAgentSettingsTab() {
   };
 
   const requestBrowserPermission = async () => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return;
-    const perm = await window.Notification.requestPermission();
-    setBrowserPerm(perm);
-    showToast(perm === 'granted' ? '已开启浏览器系统通知' : '未授予浏览器通知权限');
+    if (!pushSupported()) {
+      if (typeof window === 'undefined' || !('Notification' in window)) return;
+      const perm = await window.Notification.requestPermission();
+      setBrowserPerm(perm);
+      showToast(perm === 'granted' ? '已开启浏览器系统通知' : '未授予浏览器通知权限');
+      return;
+    }
+    try {
+      const result = await enableClosedPagePush();
+      setBrowserPerm(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
+      if (result === 'granted') showToast('已允许关掉页面后仍接收主动消息');
+      else if (result === 'denied') showToast('未授予通知权限');
+      else showToast('当前环境还不能在关掉页面后推送');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '推送订阅失败');
+    }
+  };
+
+  const stopClosedPagePush = async () => {
+    try {
+      await disableClosedPagePush();
+      showToast('已关闭页面关掉后的推送');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '取消推送失败');
+    }
   };
 
   if (loading || !data) {
@@ -144,7 +167,7 @@ export function PersonalAgentSettingsTab() {
               {saving && <span className="text-[11px] text-desktop-muted">保存中…</span>}
             </div>
             <p className="text-[11px] text-desktop-muted mt-1">
-              让 Agent 记住你的承诺与关注点，按需主动发起跟进提醒、晨间简报、晚间复盘、事件汇报与闲时建议，并通过桌面与外部渠道触达你。
+              让 Agent 记住你的承诺与关注点，按需主动发起跟进提醒、晨间简报、晚间复盘、事件汇报、听到新情况后的主动帮忙与闲时建议，并通过桌面与外部渠道触达你。
             </p>
           </div>
           <Toggle checked={config.enabled} onChange={(v) => patchConfig({ enabled: v })} />
@@ -158,11 +181,21 @@ export function PersonalAgentSettingsTab() {
           {browserPerm !== 'unsupported' && browserPerm !== 'granted' && (
             <button
               type="button"
-              onClick={requestBrowserPermission}
+              onClick={() => void requestBrowserPermission()}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-desktop-highlight/20 text-desktop-highlight hover:bg-desktop-highlight/30"
             >
               <Bell size={11} />
-              开启浏览器系统通知
+              开启关掉页面后的通知
+            </button>
+          )}
+          {browserPerm === 'granted' && (
+            <button
+              type="button"
+              onClick={() => void stopClosedPagePush()}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-desktop-text"
+            >
+              <Bell size={11} />
+              关闭页面关掉后的推送
             </button>
           )}
           <button
@@ -187,6 +220,7 @@ export function PersonalAgentSettingsTab() {
               ['evening_review', '发送晚间复盘'],
               ['follow_up', '检查待跟进事项'],
               ['idle_care', '发送闲时关怀'],
+              ['initiative', '判断并主动帮忙'],
             ] as const
           ).map(([kind, label]) => (
             <button
@@ -293,6 +327,17 @@ export function PersonalAgentSettingsTab() {
               onChange={(v) => patchConfig({ scenarios: { idleCare: v } })}
             />
           </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-desktop-text">听到新情况后主动帮忙</div>
+            <div className="text-[11px] text-desktop-muted">你提到新安排或变化后，助理会自己判断要不要先去查清楚，再把结果告诉你</div>
+          </div>
+          <Toggle
+            checked={config.scenarios.initiative ?? true}
+            onChange={(v) => patchConfig({ scenarios: { initiative: v } })}
+          />
         </div>
       </div>
 
