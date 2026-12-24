@@ -109,9 +109,12 @@ export class QQSupervisor {
       const topic=safe(g.title) && !/https?:/i.test(g.title) ? '「'+g.title.slice(0,40)+'」' : '这件事';
       const fallback=safe(question) ? topic+'想请你定一下，'+question :
         g.status==='running' ? topic+'还在进行中。' : '';
-      const body=safe(updates[i]) ? updates[i].trim() : fallback;
+      const body = safe(updates[i]) ? updates[i].trim() : fallback;
       if (!body) continue;
-      const line='\n\n'+(ordered.length>1 ? (rows.length+1)+'. ' : '')+body;
+      const withTopic = !morning && topic !== '这件事' && !body.includes(g.title.slice(0, 8))
+        ? `${topic}：${body}`
+        : body;
+      const line='\n\n'+(ordered.length>1 ? (rows.length+1)+'. ' : '')+withTopic;
       if (text.length+line.length>1500) break;
       text+=line;
       rows.push({id:g.id,decision:g.pendingDecision?.id});
@@ -326,11 +329,12 @@ export class QQSupervisor {
       }
       return send(output.text);
     }
-    if (!intent) return send('暂时无法确认你的意图，未执行操作，请稍后重试。');
+    // 路由不确定时，直接放行给完整 AI 助手处理，绝不拦截吞掉用户消息
+    if (!intent) return false;
     this.pending.delete(contextKey);
     if (intent.action === 'chat') return false;
     if (intent.action === 'clarify') {
-      if (!candidates.length) return send('请先在项目群中关联 QQ 主管，或说明想新建的群。');
+      if (!candidates.length) return false;
       this.pending.set(contextKey,{text:previous ?? text,until:Date.now()+300000});
       return send('这件事交给哪个群？请回复群名或说明主题。\n'+candidates.map(g=>g.title).join('\n'));
     }
@@ -339,12 +343,16 @@ export class QQSupervisor {
     const stored=owner && bound ? JSON.parse(await this.db.getConfig(uid,memoryKey) || '[]') : [];
     const notes:Note[]=Array.isArray(stored) ? stored : [];
     if (intent.action==='remember'||intent.action==='forget'||intent.action==='recall'||intent.action==='team') {
-      if (!owner || !bound) return send('仅已绑定且在私聊白名单中唯一的本人可使用工作记忆和跨群协作。');
+      if (!owner || !bound) return false;
       if (intent.action==='recall') return send(notes.length ?
         '已保存的工作约定\n'+notes.map((n,i)=>(i+1)+'. '+n.text).join('\n') : '目前没有保存的工作约定。');
       if (intent.action!=='team') {
         const change=await this.groups.manageNotes?.(uid,intent.action,text,notes);
-        if (!change) return send('未修改工作记忆。请说明要长期沿用的非敏感工作偏好或要删除的具体条目。');
+        // 若模型判断这句话并不是在修改工作偏好（例如是写作/定时/学习任务），直接放行给主 AI 助手执行
+        if (!change) {
+          if (intent.action === 'forget') return send('未找到要删除的工作约定条目，可以发“查看已保存约定”确认序号。');
+          return false;
+        }
         await this.db.setConfig(uid,memoryKey,JSON.stringify(change.notes));
         bound.seen=seen;
         await this.save(uid,bound);

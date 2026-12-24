@@ -6,9 +6,11 @@ export function WindowManager() {
 
   return (
     <>
-      {windows.map((win) =>
-        win.isMinimized ? null : <AppWindowFrame key={win.id} window={win} />,
-      )}
+      {windows.map((win) => (
+        <div key={win.id} className={win.isMinimized ? 'hidden' : 'contents'}>
+          <AppWindowFrame window={win} />
+        </div>
+      ))}
     </>
   );
 }

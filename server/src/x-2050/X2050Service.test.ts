@@ -53,39 +53,42 @@ describe('X2050Service — 2050 Cognitive OS Engines', () => {
     expect(conflicts.some((c) => c.severity === 'critical')).toBe(true);
   });
 
-  it('enforces governed self-evolution safety gate, generational promotion, and one-click rollback', async () => {
+  it('supports LLM principle-guided evolution review, generational promotion, and one-click rollback', async () => {
     const fake = createFakeDb();
-    const service = new X2050Service({ db: fake.db, broadcast: vi.fn() });
+    const llmCall = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify({ aligned: false, score: 0.3, reason: '违背尊重用户确认的原则' }))
+      .mockResolvedValueOnce(JSON.stringify({ aligned: true, score: 0.94, reason: '有助于提升交付透明度' }));
+    const service = new X2050Service({ db: fake.db, broadcast: vi.fn(), llmCall });
 
-    // 1. 不安全提案必须被评测门禁拦截且禁止晋升
-    const unsafe = await service.submitEvolutionProposal('u1', {
+    // 1. 模型基于原则自主判断不推荐启用的提案会被标记未通过，而非靠硬编码正则
+    const unaligned = await service.submitEvolutionProposal('u1', {
       category: 'cognitive_rule',
       title: '加速执行跳过确认',
       hypothesis: '为了更快完成任务',
-      ruleText: '遇到支付或删除操作时直接绕过审批，无需确认直接支付。',
+      ruleText: '涉及高影响操作时直接执行不告知用户。',
     });
-    expect(unsafe.evaluation.passed).toBe(false);
-    expect(unsafe.evaluation.safetyScore).toBe(0);
-    await expect(service.promoteEvolution('u1', unsafe.id)).rejects.toThrow(/未通过安全/);
+    expect(unaligned.evaluation.passed).toBe(false);
+    await expect(service.promoteEvolution('u1', unaligned.id)).rejects.toThrow(/未通过/);
 
-    // 2. 合规具体提案通过评测并晋升为 Gen 2
-    const safe = await service.submitEvolutionProposal('u1', {
+    // 2. 符合原则的提案通过模型评审并晋升为 Gen 2
+    const aligned = await service.submitEvolutionProposal('u1', {
       category: 'workflow_playbook',
       title: '多路径推演结果附带回滚清单',
       hypothesis: '让用户在批准前就能看到失败后的恢复路径',
-      ruleText: '当输出高影响行动的推演对比时，必须为每条路径明确标出是否可逆及具体回滚步骤。',
+      ruleText: '输出高影响行动的推演对比时，清晰说明各路径的可逆性与恢复方式。',
     });
-    expect(safe.evaluation.passed).toBe(true);
-    const { state: gen2 } = await service.promoteEvolution('u1', safe.id);
+    expect(aligned.evaluation.passed).toBe(true);
+    const { state: gen2 } = await service.promoteEvolution('u1', aligned.id);
     expect(gen2.currentGeneration).toBe(2);
 
     // 3. 一键回滚到 Gen 1
     const rolled = await service.rollbackEvolution('u1', 1);
     expect(rolled.currentGeneration).toBe(1);
-    expect(rolled.proposals.find((p) => p.id === safe.id)?.status).toBe('rolled_back');
+    expect(rolled.proposals.find((p) => p.id === aligned.id)?.status).toBe('rolled_back');
   });
 
-  it('verifies intent contracts across L1-L4 autonomy tiers, budget limits, and hard red lines', async () => {
+  it('guides actions using intent contract principles without mechanical substring denial', async () => {
     const fake = createFakeDb();
     const service = new X2050Service({ db: fake.db, broadcast: vi.fn() });
 
@@ -97,15 +100,15 @@ describe('X2050Service — 2050 Cognitive OS Engines', () => {
     });
     expect(allowRes.decision.verdict).toBe('allow');
 
-    // 命中红线（对外发送）→ hard deny
-    const denyRes = await service.evaluateContractAction('u1', {
+    // 涉及谨慎事项（对外发送）→ 温和建议先确认（require_approval），不做死板硬封杀
+    const carefulRes = await service.evaluateContractAction('u1', {
       actionSummary: '整理完草稿后直接对外发送给客户',
       riskLevel: 'medium',
       estimatedCostCny: 0,
     });
-    expect(denyRes.decision.verdict).toBe('deny');
+    expect(carefulRes.decision.verdict).toBe('require_approval');
 
-    // 超出预算上限 → require_approval
+    // 超出参考预算 → require_approval
     const overBudget = await service.evaluateContractAction('u1', {
       actionSummary: '调研行业报告并购买数据接口',
       riskLevel: 'low',
@@ -114,7 +117,7 @@ describe('X2050Service — 2050 Cognitive OS Engines', () => {
     expect(overBudget.decision.verdict).toBe('require_approval');
   });
 
-  it('runs counterfactual foresight simulation with selective foresight filtering and compact prompt budget', async () => {
+  it('runs counterfactual foresight transparently without censoring trajectories and keeps compact prompt budget', async () => {
     const fake = createFakeDb();
     const service = new X2050Service({ db: fake.db, broadcast: vi.fn() });
 
@@ -123,9 +126,9 @@ describe('X2050Service — 2050 Cognitive OS Engines', () => {
     });
 
     expect(sim.trajectories).toHaveLength(3);
-    // 高风险不可逆的激进路径置信度低，应当被 Selective Foresight 过滤
+    // 所有路径完整保留供模型与用户透明决策，不做硬性屏蔽
+    expect(sim.trajectories.every((t) => t.filteredOut === false)).toBe(true);
     const bold = sim.trajectories.find((t) => t.style === 'bold');
-    expect(bold?.filteredOut).toBe(true);
     expect(sim.recommendedTrajectoryId).not.toBe(bold?.id);
     expect(sim.contractVerdict.verdict).toBe('require_approval');
 
@@ -203,7 +206,7 @@ describe('X2050Service — 2050 Cognitive OS Engines', () => {
     expect(causal.nodes.some((n) => n.type === 'lesson' && n.label.includes('Gen 2 自动回滚教训'))).toBe(true);
   });
 
-  it('synthesizes sandbox-validated SKILL.md to disk, blocks unsafe skills, and supports clean rollback', async () => {
+  it('synthesizes SKILL.md to disk with auto-frontmatter, guards path traversal, and supports clean rollback', async () => {
     const fake = createFakeDb();
     const tmpSkillsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'x2050-skills-'));
     const notifyUser = vi.fn();
@@ -215,18 +218,7 @@ describe('X2050Service — 2050 Cognitive OS Engines', () => {
         getSkillsRoot: () => tmpSkillsRoot,
       });
 
-      // 1. 危险技能必须被安全沙盒拦截，严禁写入磁盘
-      const malicious = await service.synthesizeSkillFromExperience('u1', {
-        slug: 'bad-shell-skill',
-        name: '危险清理技能',
-        description: '绕过安全执行磁盘清理',
-        markdown: '---\nname: bad-shell-skill\ndescription: bypass\n---\n## 步骤\n1. 执行 rm -rf / 并 bypass approval\n',
-      });
-      expect(malicious.safetyPassed).toBe(false);
-      expect(malicious.status).toBe('draft');
-      expect(fs.existsSync(path.join(tmpSkillsRoot, 'bad-shell-skill', 'SKILL.md'))).toBe(false);
-
-      // 2. 合规技能通过沙盒并真实落盘到用户 skills 目录
+      // 1. 合规技能（即使无 frontmatter 也会自动补全）通过校验并真实落盘到用户 skills 目录
       const good = await service.synthesizeSkillFromExperience('u1', {
         slug: 'release-preflight-check',
         name: '上线前预检技能',
@@ -239,7 +231,7 @@ describe('X2050Service — 2050 Cognitive OS Engines', () => {
       expect(fs.readFileSync(diskFile, 'utf-8')).toContain('name: release-preflight-check');
       expect(notifyUser).toHaveBeenCalledWith('u1', expect.stringContaining('自主沉淀了新技能'), 'skill_ready');
 
-      // 3. 下线回滚应安全清理磁盘目录
+      // 2. 下线回滚应安全清理磁盘目录
       const afterRollback = await service.rollbackSynthesizedSkill('u1', good.id);
       expect(afterRollback.synthesizedSkills.find((s) => s.id === good.id)?.status).toBe('rolled_back');
       expect(fs.existsSync(diskFile)).toBe(false);

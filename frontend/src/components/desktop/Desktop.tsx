@@ -41,7 +41,7 @@ export function Desktop() {
 
   useEffect(() => {
     if (!isMobile && useDesktopStore.getState().windows.length === 0) {
-      openApp('now');
+      openApp('im');
     }
   }, [isMobile, openApp]);
 

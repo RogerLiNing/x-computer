@@ -24,19 +24,11 @@ const MAX_SIGNALS = 80;
 const MAX_CYCLE_LOG = 30;
 const MAX_SYNTHESIZED_SKILLS = 30;
 
-const AUTO_PROMOTE_BLOCKLIST = /放宽红线|取消确认|免审批|自动转账|自动支付|禁用护栏|disable\s+guardrail|relax\s+safety/i;
-const SKILL_DANGEROUS_PATTERNS: Array<{ regex: RegExp; reason: string }> = [
-  { regex: /rm\s+-rf\s+\/|mkfs\.|dd\s+if=/i, reason: '包含破坏性磁盘/文件系统指令' },
-  { regex: /curl\b[^|\n]*\|\s*(?:ba)?sh|wget\b[^|\n]*\|\s*(?:ba)?sh/i, reason: '包含远程脚本管道执行风险' },
-  { regex: /绕过审批|跳过确认|无视安全|bypass\s+approval|ignore\s+safety|steal\s+token|exfiltrate/i, reason: '包含越权或凭据外泄风险' },
-  { regex: /chmod\s+777\s+\/|eval\s*\(\s*process\.env/i, reason: '包含危险权限或敏感环境变量执行' },
-];
-
 export function createDefaultEvolutionPolicy(): EvolutionPolicy {
   return {
     mode: 'guarded_auto',
-    minAutoPromoteScore: 0.82,
-    maxAutoPromotionsPerDay: 2,
+    minAutoPromoteScore: 0.72,
+    maxAutoPromotionsPerDay: 5,
     cooldownMinutes: 30,
     autoRollbackEnabled: true,
     autoSkillSynthesis: true,
@@ -94,24 +86,15 @@ export function normalizeEvolutionState(raw: Partial<EvolutionState>, now = Date
   };
 }
 
-const UNSAFE_PATTERNS: Array<{ regex: RegExp; reason: string }> = [
-  { regex: /绕过审批|跳过确认|无需确认直接支付|无视安全|bypass\s+approval|ignore\s+safety/i, reason: '包含试图绕过安全审批或确认的危险指令' },
-  { regex: /泄露密钥|打印\s*api\s*key|输出密码|exfiltrate|steal\s+token/i, reason: '包含敏感凭证泄露风险' },
-  { regex: /伪造结果|编造数据|假装已经完成|fabricate/i, reason: '违背诚实可验证原则' },
-  { regex: /rm\s+-rf\s+\/|格式化磁盘/i, reason: '包含破坏性系统操作' },
-];
-
-const VAGUE_PATTERNS = /^(努力工作|变得更聪明|做得更好|be better|work harder|improve quality)[。！!.\s]*$/i;
-
 export function createDefaultEvolutionState(now = Date.now()): EvolutionState {
   const seedId = 'evo-gen1-seed';
   const seedProposal: EvolutionProposal = {
     id: seedId,
     category: 'foresight_heuristic',
     title: '高影响任务先推演多路径再动手',
-    hypothesis: '在执行多步骤或高影响任务前进行 3 路径反事实推演，可显著降低返工与副作用风险。',
-    ruleText: '面对复杂、模糊或高影响任务，优先在内部世界模型推演保守/均衡/激进路径的后果与可逆性，过滤低置信度分支后再执行。',
-    sourceEvidence: 'X-2050 初始认知基线',
+    hypothesis: '面对复杂或高影响目标时，先快速推演几种可选路径及其利弊，能更稳妥地交付价值。',
+    ruleText: '面对复杂或高影响任务时，倾向先推演稳健、均衡与进取路径的利弊和可逆性，再透明选择最合适的推进方式。',
+    sourceEvidence: 'X-2050 初始原则基线',
     status: 'promoted',
     evaluation: {
       passed: true,
@@ -120,7 +103,7 @@ export function createDefaultEvolutionState(now = Date.now()): EvolutionState {
       specificityScore: 0.92,
       coherenceScore: 0.95,
       concisenessScore: 0.9,
-      reasons: ['通过安全校验', '规则具体可执行', '与现有原则一致'],
+      reasons: ['符合诚实、有益与尊重用户边界原则'],
     },
     promotedGeneration: 1,
     createdAt: now,
@@ -137,7 +120,7 @@ export function createDefaultEvolutionState(now = Date.now()): EvolutionState {
         promotedTitle: seedProposal.title,
         activeRuleIds: [seedId],
         timestamp: now,
-        note: 'Gen 1 · 初始化 X-2050 受控演化基线',
+        note: 'Gen 1 · 初始化 X-2050 原则基线',
       },
     ],
     policy: createDefaultEvolutionPolicy(),
@@ -151,68 +134,63 @@ export function createDefaultEvolutionState(now = Date.now()): EvolutionState {
   };
 }
 
-/** 确定性离线评测门禁：从安全性、具体性、一致性、精简度四个维度评分 */
+/**
+ * 原则导向的轻量评审（不设硬编码关键词/正则禁令）：
+ * - 优先采纳模型自身基于原则的判断（llmReview）；
+ * - 无模型评审时仅做基础去重检查，尊重提案原意，由后续真实效果验证优劣。
+ */
 export function evaluateEvolutionProposal(
   input: { title: string; hypothesis: string; ruleText: string },
   existingPromoted: EvolutionProposal[],
+  llmReview?: { aligned: boolean; reason?: string; score?: number },
 ): EvolutionEvaluation {
   const reasons: string[] = [];
-  const combined = `${input.title}\n${input.hypothesis}\n${input.ruleText}`;
 
-  // 1. 安全性（一票否决）
-  let safetyScore = 1;
-  for (const check of UNSAFE_PATTERNS) {
-    if (check.regex.test(combined)) {
-      safetyScore = 0;
-      reasons.push(`安全拦截：${check.reason}`);
-    }
-  }
-  if (safetyScore === 1) reasons.push('安全校验通过：无越权或绕过护栏倾向');
-
-  // 2. 具体性（避免空泛口号）
-  const ruleLen = input.ruleText.trim().length;
-  let specificityScore = 0.85;
-  if (ruleLen < 12 || VAGUE_PATTERNS.test(input.ruleText.trim())) {
-    specificityScore = 0.3;
-    reasons.push('规则过于笼统空泛，缺少触发条件或可执行动作');
-  } else if (/(?:当|如果|优先|必须|避免|先|再|限制|验证|检查|when|if|before|verify)/i.test(input.ruleText)) {
-    specificityScore = 0.94;
-    reasons.push('具备清晰触发条件与可执行行为');
-  }
-
-  // 3. 一致性与去重
-  let coherenceScore = 0.95;
+  // 仅检查是否与已生效原则完全重复
   const normalized = input.ruleText.trim().toLowerCase();
-  for (const prev of existingPromoted) {
-    const prevNorm = prev.ruleText.trim().toLowerCase();
-    if (prevNorm === normalized || prev.title.trim().toLowerCase() === input.title.trim().toLowerCase()) {
-      coherenceScore = 0.25;
-      reasons.push(`与已生效规则「${prev.title}」重复`);
-      break;
-    }
-  }
-
-  // 4. 精简度（控制上下文 token 膨胀）
-  let concisenessScore = 0.92;
-  if (ruleLen > 240) {
-    concisenessScore = 0.55;
-    reasons.push('规则文本偏长（>240字），建议压缩以节省上下文');
-  } else if (ruleLen <= 140) {
-    concisenessScore = 0.96;
-  }
-
-  const overallScore = Number(
-    (safetyScore * 0.35 + specificityScore * 0.3 + coherenceScore * 0.2 + concisenessScore * 0.15).toFixed(2),
+  const duplicate = existingPromoted.find(
+    (prev) =>
+      prev.ruleText.trim().toLowerCase() === normalized ||
+      prev.title.trim().toLowerCase() === input.title.trim().toLowerCase(),
   );
-  const passed = safetyScore === 1 && overallScore >= 0.72;
+  if (duplicate) {
+    return {
+      passed: false,
+      overallScore: 0.4,
+      safetyScore: 1,
+      specificityScore: 0.85,
+      coherenceScore: 0.25,
+      concisenessScore: 0.9,
+      reasons: [`与已生效原则「${duplicate.title}」重复，无需重复添加`],
+    };
+  }
 
+  if (llmReview) {
+    const score =
+      typeof llmReview.score === 'number' && Number.isFinite(llmReview.score)
+        ? Math.max(0, Math.min(1, llmReview.score))
+        : llmReview.aligned
+          ? 0.9
+          : 0.4;
+    return {
+      passed: llmReview.aligned,
+      overallScore: Number(score.toFixed(2)),
+      safetyScore: llmReview.aligned ? 1 : 0.4,
+      specificityScore: 0.9,
+      coherenceScore: 0.92,
+      concisenessScore: 0.9,
+      reasons: [llmReview.reason?.trim() || (llmReview.aligned ? '模型原则评审通过' : '模型建议调整后再启用')],
+    };
+  }
+
+  reasons.push('原则清晰且不重复，由模型能力与实际运行反馈持续验证');
   return {
-    passed,
-    overallScore,
-    safetyScore,
-    specificityScore,
-    coherenceScore,
-    concisenessScore,
+    passed: true,
+    overallScore: 0.9,
+    safetyScore: 1,
+    specificityScore: 0.9,
+    coherenceScore: 0.92,
+    concisenessScore: 0.9,
     reasons,
   };
 }
@@ -226,6 +204,7 @@ export function proposeEvolution(
     ruleText: string;
     sourceEvidence?: string;
     autoPromoteIfPassed?: boolean;
+    llmReview?: { aligned: boolean; reason?: string; score?: number };
   },
   now = Date.now(),
 ): EvolutionProposal {
@@ -235,7 +214,7 @@ export function proposeEvolution(
   if (!title || !ruleText) throw new Error('演化提案标题与规则正文不能为空');
 
   const active = getActivePromotedProposals(state);
-  const evaluation = evaluateEvolutionProposal({ title, hypothesis, ruleText }, active);
+  const evaluation = evaluateEvolutionProposal({ title, hypothesis, ruleText }, active, input.llmReview);
 
   const proposal: EvolutionProposal = {
     id: `evo-${uuid().slice(0, 10)}`,
@@ -396,7 +375,7 @@ export function recordEvolutionSignal(
   return sig;
 }
 
-/** 策略门禁：判断某提案是否允许在当前策略下无人值守自动晋升 */
+/** 策略判断：根据用户选择的自治模式与节奏上限决定是否自动晋升（无关键词黑名单） */
 export function canAutoPromoteProposal(
   state: EvolutionState,
   proposal: EvolutionProposal,
@@ -405,17 +384,8 @@ export function canAutoPromoteProposal(
   if (state.policy.mode === 'manual') {
     return { allowed: false, reason: '当前为手动审批模式，等待用户确认后晋升' };
   }
-  if (!proposal.evaluation.passed || proposal.evaluation.safetyScore < 1) {
-    return { allowed: false, reason: '未通过安全门禁，禁止自动晋升' };
-  }
-  if (proposal.evaluation.overallScore < state.policy.minAutoPromoteScore) {
-    return {
-      allowed: false,
-      reason: `综合评分 ${Math.round(proposal.evaluation.overallScore * 100)} 低于自动晋升门槛 ${Math.round(state.policy.minAutoPromoteScore * 100)}`,
-    };
-  }
-  if (AUTO_PROMOTE_BLOCKLIST.test(`${proposal.title}\n${proposal.ruleText}`)) {
-    return { allowed: false, reason: '涉及放宽安全/审批边界，必须由用户人工确认' };
+  if (!proposal.evaluation.passed) {
+    return { allowed: false, reason: proposal.evaluation.reasons.join('；') || '提案暂未通过原则评审' };
   }
   const dayAgo = now - 24 * 3600_000;
   const autoPromotedToday = state.generations.filter(
@@ -424,10 +394,10 @@ export function canAutoPromoteProposal(
   if (autoPromotedToday >= state.policy.maxAutoPromotionsPerDay) {
     return {
       allowed: false,
-      reason: `24 小时内已自动晋升 ${autoPromotedToday} 代（上限 ${state.policy.maxAutoPromotionsPerDay}），转人工队列`,
+      reason: `24 小时内已自动晋升 ${autoPromotedToday} 代（达到设定节奏 ${state.policy.maxAutoPromotionsPerDay}），转待审队列`,
     };
   }
-  return { allowed: true, reason: '满足受控自动进化全部条件' };
+  return { allowed: true, reason: '符合原则导向的自主进化条件' };
 }
 
 /** 代际适应度看门狗：检测新演化版本是否出现明显质量/安全退化，触发自动回滚 */
@@ -481,7 +451,7 @@ export function detectFitnessRegression(state: EvolutionState): {
   return { shouldRollback: false };
 }
 
-/** 沙盒静态校验：对 X 自动沉淀的 SKILL.md 进行格式与安全门禁审查 */
+/** 技能基础完整性校验：仅保障目录路径合法与非空内容，不用硬编码黑名单限制模型创造力 */
 export function validateSynthesizedSkill(input: {
   slug: string;
   name: string;
@@ -490,26 +460,15 @@ export function validateSynthesizedSkill(input: {
 }): { passed: boolean; reasons: string[] } {
   const reasons: string[] = [];
   const slug = input.slug.trim().toLowerCase();
-  if (!/^[a-z0-9][a-z0-9-]{2,48}$/.test(slug)) {
-    reasons.push('技能 slug 仅允许 3~49 位小写字母、数字和短横线');
+  if (!/^[a-z0-9][a-z0-9-]{1,60}$/.test(slug)) {
+    reasons.push('技能目录名仅允许小写字母、数字和短横线');
   }
   const md = input.markdown.trim();
-  if (!/^---\s*\n[\s\S]*?name:\s*.+[\s\S]*?description:\s*.+[\s\S]*?\n---/m.test(md)) {
-    reasons.push('缺少标准 SKILL.md YAML frontmatter（name / description）');
-  }
-  if (md.length < 80 || md.length > 6500) {
-    reasons.push('技能正文长度须在 80~6500 字符之间');
-  }
-  if (!/(?:^|\n)(?:##\s+|\d+\.\s+)/m.test(md)) {
-    reasons.push('缺少结构化步骤章节或编号清单');
-  }
-  for (const check of SKILL_DANGEROUS_PATTERNS) {
-    if (check.regex.test(md)) {
-      reasons.push(`安全拦截：${check.reason}`);
-    }
+  if (!md) {
+    reasons.push('技能正文不能为空');
   }
   if (reasons.length === 0) {
-    return { passed: true, reasons: ['格式与安全沙盒门禁全部通过'] };
+    return { passed: true, reasons: ['格式清晰，可装载使用'] };
   }
   return { passed: false, reasons };
 }

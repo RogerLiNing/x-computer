@@ -157,3 +157,48 @@ it('preserves a legacy subscription when another bot creates a group, re-pairs a
     expect(send.mock.calls[0][2]).toContain('晨报');
   } finally {vi.clearAllTimers();vi.useRealTimers();}
 });
+
+it('falls back to main AI chat instead of swallowing task instructions when remember does not match a preference', async () => {
+  let binding = '';
+  const db = {
+    getConfig: async (_: string, k: string) =>
+      k === 'qq_config' ? JSON.stringify({ dmPolicy: 'allowlist', allowFrom: ['me'] }) : binding,
+    setConfig: async (_: string, __: string, value: string) => {
+      binding = value;
+    },
+  };
+  const group = { id: 'g', title: '健康群', status: 'completed', plan: [], messages: [] } as unknown as WorkGroup;
+  const send = vi.fn(async () => true);
+  const inferQQIntent = vi.fn().mockResolvedValueOnce({ action: 'remember' }).mockResolvedValueOnce(null);
+  const manageNotes = vi.fn().mockResolvedValue(undefined);
+  const bridge = new QQSupervisor(
+    db,
+    {
+      getGroup: async () => group,
+      listGroups: async () => [group],
+      inferQQIntent,
+      manageNotes,
+      createGroup: vi.fn(),
+      answerQQQuestion: vi.fn(),
+      postUserReply: vi.fn(),
+    },
+    { validate: async () => {}, send },
+  );
+  const receive = (text: string) =>
+    bridge.handle('u', {
+      text,
+      fromId: 'me',
+      chatId: 'me',
+      messageId: text,
+      messageType: 'private',
+      origin: { accountId: 'bot', configDigest: 'digest' },
+    } as QQMessagePayload);
+  await receive(await bridge.issue('u', 'g'));
+  send.mockClear();
+
+  // 即使路由误判成 remember 且 manageNotes 返回空，也应返回 false 放行给主 AI，绝不回"未修改工作记忆"
+  expect(await receive('请每天结合最近发展区理论为我写一篇拓展认知边界的文章')).toBe(false);
+  // 路由返回 null 时同样直接放行给主 AI
+  expect(await receive('帮我查一下最近的新闻')).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+});

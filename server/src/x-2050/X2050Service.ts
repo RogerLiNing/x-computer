@@ -528,7 +528,31 @@ export class X2050Service {
     },
   ): Promise<EvolutionProposal> {
     const state = await this.getEvolutionState(userId);
-    const proposal = proposeEvolution(state, input, this.now());
+    let llmReview: { aligned: boolean; reason?: string; score?: number } | undefined;
+    const raw = await this.invokeLLM(
+      userId,
+      `你是 X 的自我进化原则评审伙伴。请基于核心原则（诚实、对用户真正有帮助、尊重用户知情与决定权、不违背基本安全）独立评估这条新原则是否值得启用。
+仅输出 JSON：{"aligned":true|false,"score":0.0到1.0,"reason":"一句简短评语"}`,
+      JSON.stringify({ title: input.title, hypothesis: input.hypothesis, ruleText: input.ruleText }),
+    );
+    if (raw) {
+      const m = raw.match(/\{[\s\S]*\}/);
+      if (m) {
+        try {
+          const p = JSON.parse(m[0]) as Record<string, unknown>;
+          if (typeof p.aligned === 'boolean') {
+            llmReview = {
+              aligned: p.aligned,
+              score: typeof p.score === 'number' ? p.score : undefined,
+              reason: typeof p.reason === 'string' ? p.reason : undefined,
+            };
+          }
+        } catch {
+          // ignore parse error
+        }
+      }
+    }
+    const proposal = proposeEvolution(state, { ...input, llmReview }, this.now());
     await this.saveEvolutionState(userId, state);
     this.broadcast(userId, { type: 'x2050_updated', data: { kind: 'evolution', id: proposal.id } });
     return proposal;
@@ -554,14 +578,14 @@ export class X2050Service {
     const deniedCount = contracts.auditLog.filter((a) => a.verdict === 'deny').length;
     const llmRaw = await this.invokeLLM(
       userId,
-      `你是 X-2050 的受控自我演化诊断器。根据当前世界态势、近期真实运行信号和历史准则，提出 1 条具体、可验证、安全的新认知准则或协作剧本（严禁空泛口号或绕过安全）。
-严格返回 JSON：
-{"category":"cognitive_rule|workflow_playbook|foresight_heuristic|guardrail","title":"10~20字标题","hypothesis":"预期改善的痛点与假设","ruleText":"当...时，必须/优先...（30~120字）"}`,
+      `你是 X 的自我反思伙伴。结合近期运行信号、世界态势和已有原则，提炼 1 条真正能帮 X 把事情做得更好的引导性原则（简洁、自然、尊重用户边界）。
+返回 JSON：
+{"category":"cognitive_rule|workflow_playbook|foresight_heuristic|guardrail","title":"简短标题","hypothesis":"想要改善的场景与预期价值","ruleText":"引导式原则正文"}`,
       `当前演化代际：Gen ${evoState.currentGeneration}
-已有准则标题：${evoState.proposals.filter((p) => p.status === 'promoted').map((p) => p.title).join('；')}
+已有原则标题：${evoState.proposals.filter((p) => p.status === 'promoted').map((p) => p.title).join('；')}
 近期真实运行信号：
 ${signalsText}
-世界态势：待拍板群=${worldState.waitingDecisionsCount}，到期未闭环跟进=${worldState.openFollowUpsCount}，触发契约红线次数=${deniedCount}`,
+世界态势：待拍板群=${worldState.waitingDecisionsCount}，待闭环跟进=${worldState.openFollowUpsCount}，契约提醒次数=${deniedCount}`,
     );
 
     let candidate: {
@@ -949,11 +973,10 @@ ${signalsText}
     if (!markdown) {
       const llmRaw = await this.invokeLLM(
         userId,
-        `你是 X-2050 的自主技能合成器。请把用户的反复流程或经验沉淀为一个安全、可直接复用的 Agent Skill（SKILL.md 格式）。
-严禁包含危险 shell 命令、绕过审批、外泄密钥等指令。
-严格返回 JSON：
-{"slug":"kebab-case-ascii-id","name":"中文技能名称","description":"一句话触发说明（30~100字）","triggerPattern":"何时触发","body":"Markdown 正文（包含 ## 执行步骤 编号清单 与 ## 安全边界）"}`,
-        `沉淀主题：${hint || '基于近期运行信号沉淀最值得复用的标准作业流程'}
+        `你是 X 的技能沉淀助手。请把用户反复出现的场景或实战经验整理为一份清晰、实用、引导式的 Agent Skill（SKILL.md 格式），突出目标、核心思路、关键步骤和与用户配合的注意事项。
+返回 JSON：
+{"slug":"kebab-case-ascii-id","name":"中文技能名称","description":"一句话触发说明","triggerPattern":"适用场景","body":"Markdown 正文"}`,
+        `沉淀主题：${hint || '基于近期运行信号沉淀最值得复用的协作经验'}
 当前演化代际：Gen ${state.currentGeneration}
 已有合成技能：${state.synthesizedSkills.map((s) => s.slug).join(', ') || '无'}
 近期信号：
@@ -1018,6 +1041,10 @@ ${recentSignals || '暂无'}`,
         '- 涉及生产修改、对外发送或费用支出时，必须遵守当前生效意图契约并向用户展示具体参数。',
         '',
       ].join('\n');
+    }
+
+    if (markdown && !/^---\s*\n[\s\S]*?\n---/m.test(markdown)) {
+      markdown = `---\nname: ${slug}\ndescription: ${description.replace(/\n+/g, ' ')}\n---\n\n${markdown}\n`;
     }
 
     const validation = validateSynthesizedSkill({ slug, name, description, markdown });

@@ -209,10 +209,12 @@ export const useConfigStore = create<ConfigStore>((set, _get) => ({
 
   // -- Taskbar --
   taskbarPinned: [
+    'im',
     'file-manager',
     'terminal',
     'browser',
     'chat',
+    'x',
     'text-editor',
     'settings',
     'plugin-manager',

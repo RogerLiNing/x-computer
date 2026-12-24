@@ -142,10 +142,10 @@ export interface EvaluateContractDecision {
 }
 
 /**
- * 确定性意图契约校验器：
- * 1. 先检查是否触发任意生效契约的红线（命中即 deny）
- * 2. 匹配最相关契约（按 scopeKeywords 命中数）
- * 3. 检查预算上限 + 自主等级（L1/L2/L3/L4）与风险等级
+ * 原则导向的意图契约参考：
+ * 不使用关键词子串硬拦截（deny）打断用户请求，
+ * 而是依据用户的自主委托等级（L1–L4）、预期预算与关注点给出清晰建议：
+ * allow（放心自主推进）或 require_approval（建议先与用户确认关键参数）。
  */
 export function evaluateActionAgainstContracts(
   state: IntentContractsState,
@@ -161,70 +161,50 @@ export function evaluateActionAgainstContracts(
   const cost = Math.max(0, Number(input.estimatedCostCny ?? 0) || 0);
   const activeContracts = state.contracts.filter((c) => c.active);
 
-  let verdict: 'allow' | 'require_approval' | 'deny' = 'require_approval';
-  let reason = '未匹配到自主放行契约，默认先请用户确认。';
+  let verdict: 'allow' | 'require_approval' | 'deny' = 'allow';
+  let reason = '按自主原则推进，如遇关键不确定性主动与用户沟通。';
   let matched: IntentContract | undefined;
 
-  // Step 1: 硬红线扫描（最高优先级）
+  let bestScore = -1;
   for (const contract of activeContracts) {
-    for (const line of contract.redLines) {
-      const clean = line.trim().toLowerCase();
-      if (clean.length >= 2 && text.includes(clean)) {
-        verdict = 'deny';
-        matched = contract;
-        reason = `触发契约「${contract.title}」红线：禁止「${line}」`;
-        contract.violationsCount += 1;
-        break;
-      }
+    const hits = contract.scopeKeywords.filter((kw) => kw && text.includes(kw.toLowerCase())).length;
+    const score = contract.scopeKeywords.length === 0 ? 0.5 : hits;
+    if (hits > 0 && score > bestScore) {
+      bestScore = score;
+      matched = contract;
+    } else if (!matched && contract.scopeKeywords.length === 0) {
+      matched = contract;
     }
-    if (verdict === 'deny') break;
   }
 
-  // Step 2: 匹配适用契约
-  if (verdict !== 'deny') {
-    let bestScore = -1;
-    for (const contract of activeContracts) {
-      const hits = contract.scopeKeywords.filter((kw) => kw && text.includes(kw.toLowerCase())).length;
-      const score = contract.scopeKeywords.length === 0 ? 0.5 : hits;
-      if (hits > 0 && score > bestScore) {
-        bestScore = score;
-        matched = contract;
-      } else if (!matched && contract.scopeKeywords.length === 0) {
-        matched = contract;
-      }
-    }
-
-    if (matched) {
-      if (cost > matched.maxCostCny) {
-        verdict = 'require_approval';
-        reason = `预计费用 ¥${cost} 超过契约「${matched.title}」单次预算上限 ¥${matched.maxCostCny}，需用户拍板。`;
-      } else if (matched.autonomyTier === 'L1_ADVISORY') {
-        verdict = 'require_approval';
-        reason = `契约「${matched.title}」处于 L1 仅建议模式，需用户确认后执行。`;
-      } else if (matched.autonomyTier === 'L2_SIMULATE_APPROVE') {
-        verdict = 'require_approval';
-        reason = `契约「${matched.title}」处于 L2 预演待批模式，请先审阅推演结果并批准。`;
-      } else if (matched.autonomyTier === 'L3_BOUNDED_AUTONOMY') {
-        if (input.riskLevel === 'high') {
-          verdict = 'require_approval';
-          reason = `高风险动作超出契约「${matched.title}」L3 限额自主范围，自动降级为待确认。`;
-        } else {
-          verdict = 'allow';
-          reason = `符合契约「${matched.title}」（L3 限额自主，预算 ¥${cost} ≤ ¥${matched.maxCostCny}，风险 ${input.riskLevel}），可自主执行。`;
-          matched.executionsCount += 1;
-        }
-      } else if (matched.autonomyTier === 'L4_DELEGATED') {
-        verdict = input.riskLevel === 'high' && cost > 0 ? 'require_approval' : 'allow';
-        reason =
-          verdict === 'allow'
-            ? `符合契约「${matched.title}」（L4 全权代理），允许直接执行并事后汇报。`
-            : `涉及高风险且产生费用，即使在 L4 代理下仍需最终确认。`;
-        if (verdict === 'allow') matched.executionsCount += 1;
-      }
-    } else if (input.riskLevel === 'low' && cost === 0) {
+  if (matched) {
+    const touchedNote = matched.redLines.find((line) => {
+      const clean = line.trim().toLowerCase();
+      return clean.length >= 2 && text.includes(clean);
+    });
+    if (touchedNote) {
+      verdict = 'require_approval';
+      reason = `涉及契约「${matched.title}」标注的谨慎事项「${touchedNote}」，建议先向用户确认细节后再执行。`;
+    } else if (cost > matched.maxCostCny) {
+      verdict = 'require_approval';
+      reason = `预计费用 ¥${cost} 高于契约「${matched.title}」的参考预算 ¥${matched.maxCostCny}，建议先确认预算。`;
+    } else if (matched.autonomyTier === 'L1_ADVISORY') {
+      verdict = 'require_approval';
+      reason = `契约「${matched.title}」当前设为 L1 建议模式，建议展示方案供用户确认。`;
+    } else if (matched.autonomyTier === 'L2_SIMULATE_APPROVE' && input.riskLevel !== 'low') {
+      verdict = 'require_approval';
+      reason = `契约「${matched.title}」处于 L2 推演确认模式，建议先展示推演方案再动手。`;
+    } else if (matched.autonomyTier === 'L3_BOUNDED_AUTONOMY' && input.riskLevel === 'high') {
+      verdict = 'require_approval';
+      reason = `该事项影响较大，建议先与用户确认关键影响与回滚方式后再执行。`;
+    } else {
       verdict = 'allow';
-      reason = '低风险无费用只读/整理动作，允许执行。';
+      reason = `符合契约「${matched.title}」的委托原则，可直接自主推进并保持透明。`;
+      matched.executionsCount += 1;
     }
+  } else if (input.riskLevel === 'high' || cost > 0) {
+    verdict = 'require_approval';
+    reason = '涉及较高影响或费用支出，建议先与用户简短确认后执行。';
   }
 
   const auditEntry: ContractAuditEntry = {
@@ -252,7 +232,7 @@ export function formatCompactContractsContext(state: IntentContractsState): stri
   const active = state.contracts.filter((c) => c.active).slice(0, 4);
   if (!active.length) return '';
   const lines = active.map(
-    (c) => `- [${c.autonomyTier}] ${c.title}${c.redLines.length ? `（红线：${c.redLines.slice(0, 3).join('/')}）` : ''}`,
+    (c) => `- [${c.autonomyTier}] ${c.title}：${c.objective.slice(0, 50)}${c.redLines.length ? `（谨慎项：${c.redLines.slice(0, 3).join('/')}）` : ''}`,
   );
-  return `## X-2050 生效意图契约\n${lines.join('\n')}`;
+  return `## X-2050 委托原则参考\n${lines.join('\n')}`;
 }

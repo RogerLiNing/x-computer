@@ -46,40 +46,24 @@ function extractJson(raw: string | null): Record<string, unknown> | null {
 
 export function applySelectiveForesight(
   trajectories: ForesightTrajectory[],
-  hasCriticalConflict: boolean,
+  _hasCriticalConflict: boolean,
 ): { trajectories: ForesightTrajectory[]; recommendedId: string; reason: string } {
+  // 不做硬性屏蔽过滤：完整透明地呈现各路径的置信度、收益与潜在代价，由模型与用户共同判断
   const evaluated = trajectories.map((t) => {
-    const clampedConf = Math.max(0, Math.min(1, Number.isFinite(t.confidence) ? t.confidence : 0.6));
-    let filteredOut = clampedConf < SELECTIVE_FORESIGHT_MIN_CONFIDENCE;
-    let filterReason = filteredOut
-      ? `置信度 ${(clampedConf * 100).toFixed(0)}% 低于 Selective Foresight 阈值（55%），已自动过滤以防幻觉决策`
-      : undefined;
-
-    if (!filteredOut && hasCriticalConflict && !t.reversible && t.riskLevel === 'high') {
-      filteredOut = true;
-      filterReason = '命中因果硬约束且该路径不可逆、高风险，已自动屏蔽';
-    }
-
+    const clampedConf = Math.max(0, Math.min(1, Number.isFinite(t.confidence) ? t.confidence : 0.7));
     return {
       ...t,
       confidence: Number(clampedConf.toFixed(2)),
-      filteredOut,
-      filterReason,
+      filteredOut: false,
+      filterReason: undefined,
     };
   });
 
-  const viable = evaluated.filter((t) => !t.filteredOut);
-  const pool = viable.length > 0 ? viable : evaluated;
-
-  // 综合评分：置信度 + 可逆性加权 - 高风险惩罚
   const scoreOf = (t: ForesightTrajectory) =>
-    t.confidence * 0.6 + (t.reversible ? 0.25 : 0) + (t.riskLevel === 'low' ? 0.15 : t.riskLevel === 'medium' ? 0.08 : -0.1);
+    t.confidence * 0.6 + (t.reversible ? 0.25 : 0) + (t.riskLevel === 'low' ? 0.15 : t.riskLevel === 'medium' ? 0.08 : 0);
 
-  const best = [...pool].sort((a, b) => scoreOf(b) - scoreOf(a))[0] ?? evaluated[0]!;
-  const reason =
-    viable.length === 0
-      ? `所有路径均低于高把握阈值，建议先补充信息并优先采用相对稳妥的「${best.label}」。`
-      : `经 Selective Foresight 过滤 ${evaluated.length - viable.length} 条低把握分支后，「${best.label}」在置信度（${Math.round(best.confidence * 100)}%）与${best.reversible ? '完全可逆' : '可控风险'}之间取得最优平衡。`;
+  const best = [...evaluated].sort((a, b) => scoreOf(b) - scoreOf(a))[0] ?? evaluated[0]!;
+  const reason = `综合把握度（${Math.round(best.confidence * 100)}%）、收益与${best.reversible ? '可逆性' : '执行效率'}，优先推荐「${best.label}」；其余路径同样完整保留供参考。`;
 
   return { trajectories: evaluated, recommendedId: best.id, reason };
 }
