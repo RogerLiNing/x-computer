@@ -26,9 +26,20 @@ describe('channelRunPolicy', () => {
     }
   });
 
+  it('QQ 私聊可以搜索、安装和加载技能，但不能删除技能', () => {
+    const policy = channelRunPolicy({ channel: 'qq', targetType: 'private' });
+    expect(policy.allowedToolNames).toEqual(expect.arrayContaining(['skill.list_remote', 'skill.install', 'skill.load']));
+    expect(policy.allowedToolNames).not.toContain('skill.uninstall');
+    expect(policy.systemPrompt).toContain('skill.install');
+    expect(policy.systemPrompt).toContain('大白话');
+    for (const channel of ['telegram', 'whatsapp', 'slack', 'discord'] as const) {
+      expect(channelRunPolicy({ channel, targetType: 'private' }).allowedToolNames).not.toContain('skill.install');
+    }
+  });
+
   it('私聊也不开放高风险工具', () => {
     const tools = channelRunPolicy({ channel: 'qq', targetType: 'private' }).allowedToolNames;
-    for (const risky of ['http_request', 'shell.run', 'node.exec', 'x.send_qq', 'x.send_email', 'capability.load', 'x.schedule_reminder']) {
+    for (const risky of ['http_request', 'shell.run', 'node.exec', 'x.send_qq', 'x.send_email', 'capability.load', 'x.schedule_reminder', 'skill.uninstall']) {
       expect(tools).not.toContain(risky);
     }
   });

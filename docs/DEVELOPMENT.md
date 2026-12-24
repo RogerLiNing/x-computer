@@ -400,6 +400,8 @@ x-computer/
 
 QQ 私聊里说「看热门仓库」「今日热门」时，主管直接读取 GitHub Trending 和各仓库 README 后回复，不要求用户再补搜索关键词。公开搜索若模型改写了用户没说过的词，改用用户原话检索。
 
+QQ 私聊可以搜索、安装并加载技能：用户说「安装某个技能，再用大白话说明能做什么」时，助手用 `skill.list_remote` / `skill.install` / `skill.load` 自己完成，不要求用户去终端执行安装命令。`skill.install` 接受 SkillHub slug、GitHub 仓库地址、`github:owner/repo`，以及 `npx skills add` 命令。
+
 ---
 
 ## 9. WebSocket 协议

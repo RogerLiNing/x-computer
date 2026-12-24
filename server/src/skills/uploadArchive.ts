@@ -14,9 +14,9 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { discoverSkills, type DiscoveredSkill } from './discovery.js';
 
-export const MAX_SKILL_ARCHIVE_BYTES = 20 * 1024 * 1024; // 20 MB compressed
-const MAX_EXTRACTED_BYTES = 40 * 1024 * 1024; // 40 MB uncompressed
-const MAX_EXTRACTED_FILES = 500;
+export const MAX_SKILL_ARCHIVE_BYTES = 40 * 1024 * 1024; // 40 MB compressed
+const MAX_EXTRACTED_BYTES = 80 * 1024 * 1024; // 80 MB uncompressed
+const MAX_EXTRACTED_FILES = 800;
 const MAX_SCAN_DEPTH = 4;
 
 export interface InstalledUploadedSkill {
@@ -210,10 +210,40 @@ async function copyDirRecursive(src: string, dest: string): Promise<void> {
   }
 }
 
+/** GitHub zipball 只有一层 `repo-main/` 且技能在仓库根目录时，去掉这层包装，避免目录名带 -main。 */
+async function unwrapGithubSkillRoot(extractDir: string): Promise<string> {
+  const entries = await fsp.readdir(extractDir, { withFileTypes: true });
+  const visible = entries.filter((entry) => !isIgnoredEntry(entry.name));
+  if (visible.length !== 1 || !visible[0]?.isDirectory()) return extractDir;
+  const rootName = visible[0].name;
+  if (!/-(?:main|master|head)$/i.test(rootName) && !/-[0-9a-f]{7,40}$/i.test(rootName)) return extractDir;
+  const inner = path.join(extractDir, rootName);
+  const innerEntries = await fsp.readdir(inner);
+  if (!innerEntries.some((name) => name.toLowerCase() === 'skill.md')) return extractDir;
+  return inner;
+}
+
+async function skillDirMatches(skillDir: string, onlySkill: string): Promise<boolean> {
+  const want = onlySkill.trim().toLowerCase();
+  if (!want) return true;
+  if (path.basename(skillDir).toLowerCase() === want) return true;
+  try {
+    const md = await fsp.readFile(path.join(skillDir, 'SKILL.md'), 'utf-8').catch(async () => {
+      const skillMd = await normalizeSkillMdFilename(skillDir);
+      return fsp.readFile(skillMd, 'utf-8');
+    });
+    const name = parseFrontmatterName(md);
+    return Boolean(name && name.toLowerCase() === want);
+  } catch {
+    return false;
+  }
+}
+
 export async function installSkillFromArchive(params: {
   buffer: Buffer;
   originalName: string;
   targetRoot: string;
+  onlySkill?: string;
 }): Promise<InstallSkillArchiveResult> {
   const { buffer, originalName, targetRoot } = params;
   if (!buffer || buffer.length === 0) {
@@ -253,9 +283,19 @@ export async function installSkillFromArchive(params: {
       await sanitizeExtractedTree(extractDir);
     }
 
-    const skillDirs = await findSkillDirs(extractDir);
+    const skillRoot = await unwrapGithubSkillRoot(extractDir);
+    let skillDirs = await findSkillDirs(skillRoot);
+    if (params.onlySkill?.trim()) {
+      const matched: string[] = [];
+      for (const dir of skillDirs) {
+        if (await skillDirMatches(dir, params.onlySkill)) matched.push(dir);
+      }
+      skillDirs = matched;
+    }
     if (skillDirs.length === 0) {
-      const msg = '未在上传内容中找到 SKILL.md，请确认压缩包内包含合法的 Skill 目录。';
+      const msg = params.onlySkill?.trim()
+        ? `未找到名为「${params.onlySkill.trim()}」的 Skill。`
+        : '未在上传内容中找到 SKILL.md，请确认压缩包内包含合法的 Skill 目录。';
       return { ok: false, installed: [], message: msg, error: msg };
     }
 
@@ -266,7 +306,7 @@ export async function installSkillFromArchive(params: {
       const skillMdPath = await normalizeSkillMdFilename(skillDir);
       const mdContent = await fsp.readFile(skillMdPath, 'utf-8');
       const fmName = parseFrontmatterName(mdContent);
-      const isAtRoot = path.resolve(skillDir) === path.resolve(extractDir);
+      const isAtRoot = path.resolve(skillDir) === path.resolve(skillRoot);
       const rawDirBase = isAtRoot ? fmName || originalName : path.basename(skillDir);
       let dirName = sanitizeSlug(rawDirBase, sanitizeSlug(fmName || originalName));
       if (usedSlugs.has(dirName)) {

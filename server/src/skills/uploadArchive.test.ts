@@ -152,6 +152,28 @@ describe('installSkillFromArchive', () => {
     expect(fs.existsSync(path.join(root, 'tar-demo', 'SKILL.md'))).toBe(true);
   });
 
+  it('unwraps a GitHub zipball root so the skill keeps the repository name', async () => {
+    const root = await makeTempDir();
+    const zip = new JSZip();
+    zip.file(
+      'learn-from-materials-main/SKILL.md',
+      '---\nname: learn-from-materials\ndescription: 学习材料\n---\n\nBody',
+    );
+    zip.file('learn-from-materials-main/references/guide.md', '# Guide');
+    const buf = await zip.generateAsync({ type: 'nodebuffer' });
+
+    const res = await installSkillFromArchive({
+      buffer: buf,
+      originalName: 'learn-from-materials.zip',
+      targetRoot: root,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.dirName).toBe('learn-from-materials');
+    expect(fs.existsSync(path.join(root, 'learn-from-materials', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'learn-from-materials-main'))).toBe(false);
+  });
+
   it('supports uploading a standalone SKILL.md file', async () => {
     const root = await makeTempDir();
     const buf = Buffer.from('---\nname: solo-writer\ndescription: Solo skill\n---\n\nWrite well.', 'utf-8');
