@@ -3,7 +3,7 @@ import {
   Folder, File, ChevronRight, ArrowUp, Home, HardDrive,
   Trash2, Search, RefreshCw, Edit, FolderPlus, FilePlus,
   ArrowUpDown, ArrowUp as ArrowUpIcon, ArrowDown, Download, Upload, Copy, Users,
-  Package, Timer, Archive, FolderArchive,
+  Package, Timer, Archive, FolderArchive, LayoutGrid, List, Info, Monitor,
 } from 'lucide-react';
 
 /** 与服务端 SPACE_MOUNT_DIR 一致：根目录下的共享空间文件夹 */
@@ -22,6 +22,13 @@ import { useConnectionStore } from '@/store/connectionStore';
 import { useConfigStore } from '@/store/configStore';
 import { collectDroppedFiles, isExternalFileDrag, uploadDroppedFiles } from '@/utils/dropUpload';
 import { applyFinderSelection } from '@/utils/finderSelection';
+import { namesInMarquee, normalizeRect } from '@/utils/finderMarquee';
+import { getFileClipboard, setFileClipboard } from '@/utils/fileClipboard';
+import { pushFileUndo } from '@/utils/fileUndo';
+import { applyFileUndo } from '@/utils/applyFileUndo';
+import { TAG_COLORS } from '@/utils/fileTags';
+import { QuickLookOverlay, type QuickLookTarget } from '@/components/desktop/QuickLookOverlay';
+import { GetInfoPanel, type GetInfoData } from '@/components/desktop/GetInfoPanel';
 interface FileEntry {
   name: string;
   type: 'file' | 'directory';
@@ -34,6 +41,7 @@ interface FileEntry {
   expiresAt?: string;
   trashId?: string;
   originalPath?: string;
+  tags?: string[];
 }
 
 interface Props {
@@ -71,6 +79,19 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
   const lastArchiveRef = useRef<{ id: string; fileName: string } | null>(null);
   const [canResumeArchive, setCanResumeArchive] = useState(false);
   const [, setTick] = useState(0);
+  const [viewMode, setViewMode] = useState<'list' | 'icons'>(() => {
+    try {
+      return localStorage.getItem('x-fm-view') === 'icons' ? 'icons' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
+  const [quickLook, setQuickLook] = useState<QuickLookTarget | null>(null);
+  const [info, setInfo] = useState<GetInfoData | null>(null);
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const springTimerRef = useRef<number | null>(null);
+  const justMarqueeRef = useRef(false);
 
   const { openApp } = useDesktopStore();
   const { showContextMenu } = useConfigStore();
@@ -189,7 +210,8 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
         addNotification({ type: 'info', title: '已彻底删除', message: targets.join('、') });
       } else {
         const paths = targets.map((item) => (currentPath === '/' ? `/${item}` : `${currentPath}/${item}`));
-        await api.moveToTrash(paths);
+        const trashed = await api.moveToTrash(paths);
+        pushFileUndo({ kind: 'trash', ids: (trashed.items || []).map((item) => item.id) });
         addNotification({ type: 'info', title: '已移到废纸篓', message: targets.join('、') });
       }
       setSelectedFiles(new Set());
@@ -205,7 +227,8 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
     const ids = files.filter((f) => targets.includes(f.name) && f.trashId).map((f) => f.trashId!);
     if (!ids.length) return;
     try {
-      await api.restoreTrash(ids);
+      const restored = await api.restoreTrash(ids);
+      pushFileUndo({ kind: 'restore', paths: (restored.restored || []).map((item) => item.path) });
       addNotification({ type: 'info', title: '已放回原处', message: targets.join('、') });
       setSelectedFiles(new Set());
       loadFiles(currentPath);
@@ -240,6 +263,7 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
     const newPath = currentPath === '/' ? `/${newName}` : `${currentPath}/${newName}`;
     try {
       await api.renameFile(oldPath, newPath);
+      pushFileUndo({ kind: 'rename', pairs: [{ from: oldPath, to: newPath }] });
       addNotification({ type: 'info', title: '已重命名', message: `${oldName} → ${newName}` });
       loadFiles(currentPath);
       notifyDesktop();
@@ -530,6 +554,7 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
     showContextMenu(e.clientX, e.clientY, [
       { label: '新建文件夹', action: () => { setNewItemMode('folder'); setNewItemName('未命名文件夹'); } },
       { label: '新建文件', action: () => { setNewItemMode('file'); setNewItemName('新建文件.txt'); } },
+      { label: '粘贴', action: () => void handlePaste(), disabled: !getFileClipboard()?.paths.length, shortcut: '⌘V' },
     ]);
   };
 
@@ -586,11 +611,110 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
         ? [{ label: '解压到此处', action: () => void handleExtract(file.name) }]
         : []),
       { label: '', action: () => {}, separator: true },
+      { label: '快速查看', action: () => { setSelectedFiles(new Set([file.name])); setQuickLook({ path: fullPath, name: file.name, type: file.type }); }, shortcut: '空格' },
+      { label: '复制', action: () => { const names = selectedFiles.has(file.name) && selectedFiles.size > 1 ? [...selectedFiles] : [file.name]; setSelectedFiles(new Set(names)); setFileClipboard(names.map(fullPathOf)); }, shortcut: '⌘C' },
+      { label: '制作副本', action: () => {
+        const names = selectedFiles.has(file.name) && selectedFiles.size > 1 ? [...selectedFiles] : [file.name];
+        void api.copyFiles(names.map(fullPathOf), currentPath, true).then((result) => {
+          pushFileUndo({ kind: 'copy', created: (result.copied || []).map((item) => item.to) });
+          loadFiles(currentPath);
+          notifyDesktop();
+        }).catch((err: any) => addNotification({ type: 'error', title: '无法制作副本', message: err.message }));
+      }, shortcut: '⌘D' },
       { label: '重命名', action: () => { setRenaming(file.name); setRenameValue(file.name); }, shortcut: '↩' },
       { label: '移到废纸篓', action: () => handleDelete(file.name), shortcut: '⌘⌫' },
       { label: '', action: () => {}, separator: true },
+      ...TAG_COLORS.map((tag) => ({
+        label: `${file.tags?.includes(tag.id) ? '✓ ' : ''}标签：${tag.label}`,
+        action: () => {
+          const next = file.tags?.includes(tag.id) ? (file.tags || []).filter((item) => item !== tag.id) : [...(file.tags || []), tag.id];
+          void api.setFileTags(fullPath, next).then(() => { loadFiles(currentPath); notifyDesktop(); });
+        },
+      })),
+      { label: '', action: () => {}, separator: true },
+      { label: '显示简介', action: () => openGetInfo(file), shortcut: '⌘I' },
       { label: '属性', action: () => addNotification({ type: 'info', title: file.name, message: attrMsg }) },
     ]);
+  };
+
+  const selectedPaths = () => [...selectedFiles].map(fullPathOf);
+
+  const handleCopy = () => {
+    if (trashMode || selectedFiles.size === 0) return;
+    setFileClipboard(selectedPaths());
+    addNotification({ type: 'info', title: '已复制', message: `${selectedFiles.size} 个项目` });
+  };
+
+  const handlePaste = async () => {
+    if (trashMode) return;
+    const clip = getFileClipboard();
+    if (!clip?.paths.length) return;
+    try {
+      const result = await api.copyFiles(clip.paths, currentPath);
+      pushFileUndo({ kind: 'copy', created: (result.copied || []).map((item) => item.to) });
+      addNotification({ type: 'info', title: '已粘贴', message: `${result.copied.length} 个项目` });
+      loadFiles(currentPath);
+      notifyDesktop();
+    } catch (err: any) {
+      addNotification({ type: 'error', title: '粘贴失败', message: err.message });
+    }
+  };
+
+  const handleDuplicate = async () => {
+    if (trashMode || selectedFiles.size === 0) return;
+    try {
+      const result = await api.copyFiles(selectedPaths(), currentPath, true);
+      pushFileUndo({ kind: 'copy', created: (result.copied || []).map((item) => item.to) });
+      addNotification({ type: 'info', title: '已制作副本', message: `${result.copied.length} 个项目` });
+      loadFiles(currentPath);
+      notifyDesktop();
+    } catch (err: any) {
+      addNotification({ type: 'error', title: '无法制作副本', message: err.message });
+    }
+  };
+
+  const handleUndo = async () => {
+    try {
+      const undone = await applyFileUndo();
+      if (!undone) return;
+      loadFiles(currentPath);
+      notifyDesktop();
+    } catch (err: any) {
+      addNotification({ type: 'error', title: '无法撤销', message: err.message });
+    }
+  };
+
+  const openQuickLook = () => {
+    if (selectedFiles.size !== 1) return;
+    const name = [...selectedFiles][0]!;
+    const file = files.find((item) => item.name === name);
+    if (!file) return;
+    setQuickLook({ path: fullPathOf(name), name, type: file.type });
+  };
+
+  const openGetInfo = (file: FileEntry) => {
+    setInfo({
+      name: file.name,
+      path: fullPathOf(file.name),
+      type: file.type,
+      size: file.size,
+      created: file.created,
+      modified: file.modified,
+      tags: file.tags ?? [],
+    });
+  };
+
+  const toggleInfoTag = async (tag: string) => {
+    if (!info) return;
+    const next = info.tags?.includes(tag) ? (info.tags || []).filter((item) => item !== tag) : [...(info.tags || []), tag];
+    try {
+      const result = await api.setFileTags(info.path, next);
+      setInfo({ ...info, tags: result.tags });
+      loadFiles(currentPath);
+      notifyDesktop();
+    } catch (err: any) {
+      addNotification({ type: 'error', title: '无法设置标签', message: err.message });
+    }
   };
 
   const breadcrumbs = trashMode
@@ -651,8 +775,41 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
           if (file.type === 'directory') navigateTo(file.name);
           else openFile(file.name);
         }
+        if (e.key === ' ' && !renaming) {
+          e.preventDefault();
+          if (quickLook) setQuickLook(null);
+          else openQuickLook();
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+          e.preventDefault();
+          handleCopy();
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') {
+          e.preventDefault();
+          void handlePaste();
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
+          e.preventDefault();
+          void handleDuplicate();
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+          e.preventDefault();
+          void handleUndo();
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+          e.preventDefault();
+          const name = [...selectedFiles][0];
+          const file = files.find((item) => item.name === name);
+          if (file) openGetInfo(file);
+        }
       }}
-      onClick={() => setSelectedFiles(new Set())}
+      onClick={() => {
+        if (justMarqueeRef.current) {
+          justMarqueeRef.current = false;
+          return;
+        }
+        setSelectedFiles(new Set());
+      }}
     >
       {/* Toolbar */}
       <div className="flex items-center gap-2 px-3 py-2 border-b border-white/5 bg-white/[0.02] overflow-x-auto" onClick={(e) => e.stopPropagation()}>
@@ -671,6 +828,32 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
         )}
         <button onClick={() => loadFiles(currentPath)} className="p-1.5 rounded hover:bg-white/10 transition-colors" title="刷新">
           <RefreshCw size={14} className={`text-desktop-muted ${loading ? 'animate-spin' : ''}`} />
+        </button>
+        <button
+          onClick={() => { setViewMode('list'); try { localStorage.setItem('x-fm-view', 'list'); } catch { /* ignore */ } }}
+          className={`p-1.5 rounded hover:bg-white/10 ${viewMode === 'list' ? 'bg-white/10' : ''}`}
+          title="列表视图"
+        >
+          <List size={14} className="text-desktop-muted" />
+        </button>
+        <button
+          onClick={() => { setViewMode('icons'); try { localStorage.setItem('x-fm-view', 'icons'); } catch { /* ignore */ } }}
+          className={`p-1.5 rounded hover:bg-white/10 ${viewMode === 'icons' ? 'bg-white/10' : ''}`}
+          title="图标视图"
+        >
+          <LayoutGrid size={14} className="text-desktop-muted" />
+        </button>
+        <button
+          onClick={() => {
+            const name = [...selectedFiles][0];
+            const file = files.find((item) => item.name === name);
+            if (file) openGetInfo(file);
+          }}
+          disabled={selectedFiles.size !== 1}
+          className="p-1.5 rounded hover:bg-white/10 disabled:opacity-40"
+          title="显示简介 (⌘I)"
+        >
+          <Info size={14} className="text-desktop-muted" />
         </button>
 
         <div className="w-px h-5 bg-white/10" />
@@ -825,12 +1008,71 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
         </div>
       </div>
 
+      <div className="flex-1 min-h-0 flex">
+      {!trashMode && (
+        <aside className="w-36 shrink-0 border-r border-white/5 p-2 space-y-0.5 text-xs" onClick={(e) => e.stopPropagation()}>
+          {[
+            { label: '个人', path: '/', icon: Home },
+            { label: '桌面', path: '/桌面', icon: Monitor },
+            { label: '共享空间', path: `/${SPACE_MOUNT_DIR}`, icon: Users },
+            { label: '废纸篓', path: '/.Trash', icon: Trash2 },
+          ].map((item) => (
+            <button
+              key={item.path}
+              type="button"
+              onClick={() => {
+                if (item.path === '/.Trash') {
+                  openApp('file-manager', { trash: true, initialPath: '/.Trash', windowTitle: '废纸篓' });
+                  return;
+                }
+                setCurrentPath(item.path);
+                setSelectedFiles(new Set());
+              }}
+              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left ${
+                currentPath === item.path ? 'bg-white/10 text-desktop-text' : 'text-desktop-muted hover:bg-white/5'
+              }`}
+            >
+              <item.icon size={13} />
+              {item.label}
+            </button>
+          ))}
+        </aside>
+      )}
       {/* File list (supports dragging files/folders from host OS into current directory or onto any subfolder) */}
       <div
+        ref={listRef}
         className="flex-1 overflow-auto p-2 relative"
         onClick={(e) => {
           e.stopPropagation();
+          if (justMarqueeRef.current) {
+            justMarqueeRef.current = false;
+            return;
+          }
           if (e.target === e.currentTarget) setSelectedFiles(new Set());
+        }}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          const target = e.target as HTMLElement;
+          if (target.closest('[data-file-name],input,button')) return;
+          const start = { x: e.clientX, y: e.clientY };
+          const onMove = (ev: PointerEvent) => {
+            setMarquee({ x1: start.x, y1: start.y, x2: ev.clientX, y2: ev.clientY });
+            const box = normalizeRect(start, { x: ev.clientX, y: ev.clientY });
+            const nodes = [...(listRef.current?.querySelectorAll('[data-file-name]') ?? [])] as HTMLElement[];
+            const names = namesInMarquee(nodes.map((node) => {
+              const rect = node.getBoundingClientRect();
+              return { name: node.dataset.fileName || '', rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } };
+            }), box);
+            setSelectedFiles(new Set(names.filter(Boolean)));
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            setMarquee(null);
+            justMarqueeRef.current = true;
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
         }}
         onContextMenu={handleEmptyContextMenu}
         onDragEnter={(e) => {
@@ -961,6 +1203,7 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
             )}
 
             {/* Sortable header */}
+            {viewMode === 'list' && (
             <div className="flex items-center gap-3 px-3 py-1.5 rounded-lg text-[11px] text-desktop-muted border-b border-white/5 mb-1">
               <span className="w-[18px] shrink-0" />
               <button
@@ -993,10 +1236,96 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
               </button>
               <span className="w-14 shrink-0" />
             </div>
+            )}
 
-            {filtered.map((file) => (
+            {viewMode === 'icons' && (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2 p-2">
+                {filtered.map((file) => (
+                  <div
+                    key={file.name}
+                    data-file-name={file.name}
+                    className={`flex flex-col items-center gap-1 p-2 rounded-xl cursor-pointer ${
+                      selectedFiles.has(file.name) ? 'bg-desktop-highlight/15' : 'hover:bg-white/5'
+                    } ${file.type === 'directory' && dragOverFolder === file.name ? 'ring-1 ring-sky-400' : ''}`}
+                    draggable={!trashMode && renaming !== file.name}
+                    onDragStart={(e) => {
+                      if (trashMode) return;
+                      const names = selectedFiles.has(file.name) ? [...selectedFiles] : [file.name];
+                      e.dataTransfer.setData('application/x-xcomputer-paths', JSON.stringify(names.map(fullPathOf)));
+                      e.dataTransfer.effectAllowed = 'move';
+                    }}
+                    onDragOver={(e) => {
+                      if (file.type !== 'directory') return;
+                      if (isExternalFileDrag(e.dataTransfer) || e.dataTransfer.types.includes('application/x-xcomputer-paths')) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDragOverFolder(file.name);
+                        if (!springTimerRef.current) {
+                          springTimerRef.current = window.setTimeout(() => {
+                            navigateTo(file.name);
+                            springTimerRef.current = null;
+                          }, 800);
+                        }
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverFolder === file.name) setDragOverFolder(null);
+                      if (springTimerRef.current) {
+                        window.clearTimeout(springTimerRef.current);
+                        springTimerRef.current = null;
+                      }
+                    }}
+                    onDrop={async (e) => {
+                      const internal = e.dataTransfer.getData('application/x-xcomputer-paths');
+                      if (file.type === 'directory' && internal) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDragOverFolder(null);
+                        const paths = JSON.parse(internal) as string[];
+                        const destDir = fullPathOf(file.name);
+                        try {
+                          const pairs: Array<{ from: string; to: string }> = [];
+                          for (const src of paths) {
+                            if (src === destDir || destDir.startsWith(`${src}/`)) continue;
+                            const base = src.split('/').filter(Boolean).pop();
+                            if (!base) continue;
+                            const to = `${destDir}/${base}`;
+                            await api.renameFile(src, to);
+                            pairs.push({ from: src, to });
+                          }
+                          if (pairs.length) pushFileUndo({ kind: 'rename', pairs });
+                          loadFiles(currentPath);
+                          notifyDesktop();
+                        } catch (err: any) {
+                          addNotification({ type: 'error', title: '移动失败', message: err.message });
+                        }
+                      }
+                    }}
+                    onClick={(e) => { e.stopPropagation(); selectFile(file, e); }}
+                    onDoubleClick={() => {
+                      if (trashMode) return;
+                      if (file.type === 'directory') navigateTo(file.name);
+                      else openFile(file.name);
+                    }}
+                    onContextMenu={(e) => handleFileContextMenu(e, file)}
+                  >
+                    {file.type === 'directory' ? <Folder size={32} className="text-yellow-400/80" /> : <File size={32} className="text-desktop-muted" />}
+                    <span className="text-[11px] text-center text-desktop-text/90 line-clamp-2 break-all">{file.name}</span>
+                    {!!file.tags?.length && (
+                      <span className="flex gap-0.5">
+                        {file.tags.map((tag) => (
+                          <span key={tag} className={`w-1.5 h-1.5 rounded-full ${TAG_COLORS.find((item) => item.id === tag)?.className || 'bg-zinc-400'}`} />
+                        ))}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {viewMode === 'list' && filtered.map((file) => (
               <div
                 key={file.name}
+                data-file-name={file.name}
                 className={`flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer transition-colors group ${
                   file.type === 'directory' && dragOverFolder === file.name
                     ? 'bg-sky-500/20 ring-1 ring-sky-400/60'
@@ -1006,6 +1335,10 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
                 }`}
                 onDragLeave={() => {
                   if (dragOverFolder === file.name) setDragOverFolder(null);
+                  if (springTimerRef.current) {
+                    window.clearTimeout(springTimerRef.current);
+                    springTimerRef.current = null;
+                  }
                 }}
                 draggable={!trashMode && renaming !== file.name}
                 onDragStart={(e) => {
@@ -1025,6 +1358,12 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
                     e.preventDefault();
                     e.stopPropagation();
                     setDragOverFolder(file.name);
+                    if (!springTimerRef.current) {
+                      springTimerRef.current = window.setTimeout(() => {
+                        navigateTo(file.name);
+                        springTimerRef.current = null;
+                      }, 800);
+                    }
                   }
                 }}
                 onDrop={async (e) => {
@@ -1097,6 +1436,9 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
                 ) : (
                   <span className="flex-1 text-desktop-text/90 truncate text-xs flex items-center gap-2 min-w-0">
                     <span className="truncate">{file.name}</span>
+                    {!!file.tags?.length && file.tags.map((tag) => (
+                      <span key={tag} className={`w-1.5 h-1.5 rounded-full shrink-0 ${TAG_COLORS.find((item) => item.id === tag)?.className || 'bg-zinc-400'}`} />
+                    ))}
                     {file.type === 'directory' && file.ttlSeconds ? (
                       <span className="shrink-0 text-[10px] text-amber-300/80">{formatTtlLabel(file.ttlSeconds)}</span>
                     ) : null}
@@ -1167,6 +1509,18 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
             )}
           </div>
         )}
+        {marquee && (
+          <div
+            className="fixed z-[80] pointer-events-none border border-sky-400/80 bg-sky-400/15"
+            style={{
+              left: Math.min(marquee.x1, marquee.x2),
+              top: Math.min(marquee.y1, marquee.y2),
+              width: Math.abs(marquee.x2 - marquee.x1),
+              height: Math.abs(marquee.y2 - marquee.y1),
+            }}
+          />
+        )}
+      </div>
       </div>
 
       {/* Status bar */}
@@ -1191,6 +1545,8 @@ export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
         {downloadHint && <span className="truncate text-sky-300/90">· {downloadHint}</span>}
         <span className="ml-auto font-mono">{trashMode ? '废纸篓' : currentPath}</span>
       </div>
+      <QuickLookOverlay target={quickLook} onClose={() => setQuickLook(null)} />
+      <GetInfoPanel info={info} onClose={() => setInfo(null)} onToggleTag={(tag) => void toggleInfoTag(tag)} />
     </div>
   );
 }

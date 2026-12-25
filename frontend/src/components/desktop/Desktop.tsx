@@ -178,6 +178,16 @@ export function Desktop() {
       { label: '打开 X 主脑', action: () => ds.openApp('x') },
       { label: '', action: () => {}, separator: true },
       { label: '打开废纸篓', action: () => ds.openApp('file-manager', { trash: true, initialPath: '/.Trash', windowTitle: '废纸篓' }) },
+      { label: '粘贴', action: () => {
+        void import('@/utils/fileClipboard').then(async ({ getFileClipboard }) => {
+          const clip = getFileClipboard();
+          if (!clip?.paths.length) return;
+          const { pushFileUndo } = await import('@/utils/fileUndo');
+          const result = await api.copyFiles(clip.paths, '/桌面');
+          pushFileUndo({ kind: 'copy', created: (result.copied || []).map((item) => item.to) });
+          window.dispatchEvent(new Event('x:desktop-files-changed'));
+        });
+      } },
       { label: '搜索', action: () => cfg.toggleSearch(), shortcut: '⌘K' },
       { label: '系统设置', action: () => ds.openApp('settings') },
       { label: '', action: () => {}, separator: true },
@@ -231,6 +241,10 @@ export function Desktop() {
       onClick={() => {
         const cfg = useConfigStore.getState();
         if (cfg.contextMenu.visible) hideContextMenu();
+        if ((window as Window & { __xDesktopMarquee?: boolean }).__xDesktopMarquee) {
+          (window as Window & { __xDesktopMarquee?: boolean }).__xDesktopMarquee = false;
+          return;
+        }
         window.dispatchEvent(new Event('x:desktop-clear-selection'));
       }}
     >

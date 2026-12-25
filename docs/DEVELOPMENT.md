@@ -395,7 +395,10 @@ x-computer/
 | POST | /api/fs/trash/empty | 清空废纸篓 |
 | POST | /api/fs/trash/delete | 彻底删除废纸篓项目。Body: `{ ids: string[] }` |
 | POST | /api/fs/rename | Body: `{ oldPath, newPath }` |
-| GET | /api/fs/stat?path=... | 文件/目录元信息 |
+| POST | /api/fs/copy | Body: `{ paths: string[], destDir?, duplicate? }`。复制到目标文件夹；`duplicate: true` 时在原目录制作「名称 副本」。重名自动改名。返回 `{ copied: [{ from, to }] }` |
+| GET | /api/fs/tags?path=... | 不传 path 返回全部 `{ tags: { [path]: string[] } }`；传 path 返回该项目标签 |
+| POST | /api/fs/tags | Body: `{ path, tags: string[] }`。颜色：red/orange/yellow/green/blue/purple/gray |
+| GET | /api/fs/stat?path=... | 文件/目录元信息，含 `tags` |
 
 ### 8.3 命令执行 (/api/shell)
 

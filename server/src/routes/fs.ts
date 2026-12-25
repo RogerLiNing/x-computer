@@ -16,6 +16,8 @@ import { contentRangeHeader, parseByteRange } from '../tooling/httpRange.js';
 import { getDownloadArchiveStore } from '../tooling/DownloadArchiveStore.js';
 import { clampTtlSeconds, getDirTtlInfo, TTL_PRESETS, writeTtlConfig } from '../tooling/ttlFolder.js';
 import { deleteTrashItems, emptyTrash, listTrash, moveToTrash, restoreFromTrash } from '../tooling/trash.js';
+import { copyPaths } from '../tooling/fileCopy.js';
+import { copyFileTags, getFileTags, listFileTags, moveFileTags, setFileTags } from '../tooling/fileTags.js';
 import {
   compressToZip,
   defaultCompressDest,
@@ -153,7 +155,13 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
       const dirPath = (req.query.path as string) || '/';
       const entries = await fs.list(dirPath);
       const ttl = await getDirTtlInfo(fs, dirPath);
-      res.json({ path: dirPath, entries, ...(ttl ? { ttl } : {}) });
+      const tagMap = await listFileTags(fs);
+      const tagged = entries.map((entry) => {
+        const full = dirPath === '/' ? `/${entry.name}` : `${dirPath.replace(/\/$/, '')}/${entry.name}`;
+        const tags = tagMap[full];
+        return tags?.length ? { ...entry, tags } : entry;
+      });
+      res.json({ path: dirPath, entries: tagged, ...(ttl ? { ttl } : {}) });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -625,6 +633,59 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
     }
   });
 
+  /** Copy files or folders. duplicate=true 时在原目录制作「副本」。 */
+  router.post('/copy', async (req, res) => {
+    try {
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const paths = Array.isArray(req.body?.paths)
+        ? req.body.paths
+        : typeof req.body?.path === 'string'
+          ? [req.body.path]
+          : [];
+      const duplicate = Boolean(req.body?.duplicate);
+      const destDir = typeof req.body?.destDir === 'string' ? req.body.destDir : '/';
+      const copied = await copyPaths(fs, paths, destDir, duplicate);
+      for (const item of copied) {
+        await copyFileTags(fs, item.from, item.to);
+        notifyFsChanged(req, item.to, 'copy');
+      }
+      res.json({ success: true, copied });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/tags', async (req, res) => {
+    try {
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const filePath = typeof req.query.path === 'string' ? req.query.path : '';
+      if (filePath) {
+        res.json({ path: filePath, tags: await getFileTags(fs, filePath) });
+        return;
+      }
+      res.json({ tags: await listFileTags(fs) });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/tags', async (req, res) => {
+    try {
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const filePath = typeof req.body?.path === 'string' ? req.body.path : '';
+      const tags = Array.isArray(req.body?.tags) ? req.body.tags.map(String) : [];
+      if (!filePath) {
+        res.status(400).json({ error: 'Missing path' });
+        return;
+      }
+      const next = await setFileTags(fs, filePath, tags);
+      notifyFsChanged(req, filePath, 'tags');
+      res.json({ success: true, path: filePath, tags: next });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   /** Rename / move file */
   router.post('/rename', async (req, res) => {
     try {
@@ -635,6 +696,7 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
         return;
       }
       await fs.rename(oldPath, newPath);
+      await moveFileTags(fs, String(oldPath), String(newPath));
       notifyFsChanged(req, String(oldPath), 'rename');
       notifyFsChanged(req, String(newPath), 'rename');
       res.json({ success: true, oldPath, newPath });
@@ -653,7 +715,8 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
         return;
       }
       const stat = await fs.stat(filePath);
-      res.json({ path: filePath, ...stat });
+      const tags = await getFileTags(fs, filePath);
+      res.json({ path: filePath, ...stat, tags });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }

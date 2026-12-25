@@ -1234,6 +1234,26 @@ export const api = {
   renameFile: (oldPath: string, newPath: string) =>
     request('/fs/rename', { method: 'POST', body: JSON.stringify({ oldPath, newPath }) }),
 
+  copyFiles: (paths: string[], destDir: string, duplicate = false) =>
+    request<{ success: boolean; copied: Array<{ from: string; to: string }> }>('/fs/copy', {
+      method: 'POST',
+      body: JSON.stringify({ paths, destDir, duplicate }),
+    }),
+
+  listFileTags: () =>
+    request<{ tags: Record<string, string[]> }>('/fs/tags'),
+
+  setFileTags: (path: string, tags: string[]) =>
+    request<{ success: boolean; path: string; tags: string[] }>('/fs/tags', {
+      method: 'POST',
+      body: JSON.stringify({ path, tags }),
+    }),
+
+  statFile: (path: string) =>
+    request<{ path: string; size: number; modified: string; isDirectory: boolean; tags?: string[] }>(
+      `/fs/stat?path=${encodeURIComponent(path)}`,
+    ),
+
   /** 下载文件：支持 Range 断点续传（带 X-User-Id） */
   downloadFile: async (
     path: string,
