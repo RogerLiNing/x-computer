@@ -1207,6 +1207,30 @@ export const api = {
   deleteFile: (path: string) =>
     request('/fs/delete', { method: 'POST', body: JSON.stringify({ path }) }),
 
+  listTrash: () =>
+    request<{ items: Array<{ id: string; name: string; originalPath: string; type: 'file' | 'directory'; size: number; deletedAt: string }> }>('/fs/trash'),
+
+  moveToTrash: (paths: string[]) =>
+    request<{ success: boolean; items: Array<{ id: string; name: string; originalPath: string }> }>('/fs/trash', {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    }),
+
+  restoreTrash: (ids: string[]) =>
+    request<{ success: boolean; restored: Array<{ id: string; path: string }> }>('/fs/trash/restore', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
+  emptyTrash: () =>
+    request<{ success: boolean; count: number }>('/fs/trash/empty', { method: 'POST', body: JSON.stringify({}) }),
+
+  deleteTrashItems: (ids: string[]) =>
+    request<{ success: boolean; count: number }>('/fs/trash/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
   renameFile: (oldPath: string, newPath: string) =>
     request('/fs/rename', { method: 'POST', body: JSON.stringify({ oldPath, newPath }) }),
 

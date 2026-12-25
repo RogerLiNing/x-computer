@@ -21,6 +21,7 @@ import { useDesktopStore } from '@/store/desktopStore';
 import { useConnectionStore } from '@/store/connectionStore';
 import { useConfigStore } from '@/store/configStore';
 import { collectDroppedFiles, isExternalFileDrag, uploadDroppedFiles } from '@/utils/dropUpload';
+import { applyFinderSelection } from '@/utils/finderSelection';
 interface FileEntry {
   name: string;
   type: 'file' | 'directory';
@@ -31,6 +32,8 @@ interface FileEntry {
   ttlSeconds?: number;
   /** 预计自动删除时间 */
   expiresAt?: string;
+  trashId?: string;
+  originalPath?: string;
 }
 
 interface Props {
@@ -38,8 +41,10 @@ interface Props {
   metadata?: Record<string, unknown>;
 }
 
-export function FileManagerApp({ windowId, metadata }: Props) {
-  const [currentPath, setCurrentPath] = useState('/');
+export function FileManagerApp({ windowId: _windowId, metadata }: Props) {
+  const trashMode = metadata?.trash === true || metadata?.initialPath === '/.Trash';
+  const initialPath = typeof metadata?.initialPath === 'string' && metadata.initialPath ? String(metadata.initialPath) : '/';
+  const [currentPath, setCurrentPath] = useState(trashMode ? '/.Trash' : initialPath);
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -108,6 +113,20 @@ export function FileManagerApp({ windowId, metadata }: Props) {
     setLoading(true);
     setError(null);
     try {
+      if (trashMode || dirPath === '/.Trash') {
+        const result = await api.listTrash();
+        setFiles((result.items || []).map((item) => ({
+          name: item.name,
+          type: item.type,
+          size: item.size,
+          modified: item.deletedAt,
+          created: item.deletedAt,
+          trashId: item.id,
+          originalPath: item.originalPath,
+        })));
+        setDirTtl(null);
+        return;
+      }
       const result = await api.listFiles(dirPath);
       setFiles(result.entries || []);
       setDirTtl(result.ttl ?? null);
@@ -118,7 +137,7 @@ export function FileManagerApp({ windowId, metadata }: Props) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [trashMode]);
 
   useEffect(() => {
     loadFiles(currentPath);
@@ -148,25 +167,71 @@ export function FileManagerApp({ windowId, metadata }: Props) {
   };
 
   const goUp = () => {
-    if (currentPath === '/') return;
+    if (trashMode || currentPath === '/') return;
     const parts = currentPath.split('/').filter(Boolean);
     parts.pop();
     setCurrentPath(parts.length === 0 ? '/' : '/' + parts.join('/'));
     setSelectedFiles(new Set());
   };
 
+  const notifyDesktop = () => {
+    window.dispatchEvent(new Event('x:desktop-files-changed'));
+    window.dispatchEvent(new Event('x:trash-changed'));
+  };
+
   const handleDelete = async (name: string) => {
-    const fullPath = currentPath === '/' ? `/${name}` : `${currentPath}/${name}`;
+    const targets = selectedFiles.has(name) && selectedFiles.size > 1 ? [...selectedFiles] : [name];
     try {
-      await api.deleteFile(fullPath);
-      addNotification({ type: 'info', title: '已删除', message: `${name} 已删除` });
+      if (trashMode) {
+        if (!window.confirm(`将彻底删除 ${targets.join('、')}，无法恢复。确定继续吗？`)) return;
+        const ids = files.filter((f) => targets.includes(f.name) && f.trashId).map((f) => f.trashId!);
+        await api.deleteTrashItems(ids);
+        addNotification({ type: 'info', title: '已彻底删除', message: targets.join('、') });
+      } else {
+        const paths = targets.map((item) => (currentPath === '/' ? `/${item}` : `${currentPath}/${item}`));
+        await api.moveToTrash(paths);
+        addNotification({ type: 'info', title: '已移到废纸篓', message: targets.join('、') });
+      }
+      setSelectedFiles(new Set());
       loadFiles(currentPath);
+      notifyDesktop();
     } catch (err: any) {
       addNotification({ type: 'error', title: '删除失败', message: err.message });
     }
   };
 
+  const handleRestore = async (names?: string[]) => {
+    const targets = names ?? [...selectedFiles];
+    const ids = files.filter((f) => targets.includes(f.name) && f.trashId).map((f) => f.trashId!);
+    if (!ids.length) return;
+    try {
+      await api.restoreTrash(ids);
+      addNotification({ type: 'info', title: '已放回原处', message: targets.join('、') });
+      setSelectedFiles(new Set());
+      loadFiles(currentPath);
+      notifyDesktop();
+    } catch (err: any) {
+      addNotification({ type: 'error', title: '放回失败', message: err.message });
+    }
+  };
+
+  const handleEmptyTrash = async () => {
+    if (!window.confirm('清倒废纸篓后将无法恢复，确定继续吗？')) return;
+    try {
+      await api.emptyTrash();
+      addNotification({ type: 'info', title: '废纸篓已清空', message: '项目已彻底删除' });
+      loadFiles(currentPath);
+      notifyDesktop();
+    } catch (err: any) {
+      addNotification({ type: 'error', title: '清空失败', message: err.message });
+    }
+  };
+
   const handleRename = async (oldName: string, newName: string) => {
+    if (trashMode) {
+      setRenaming(null);
+      return;
+    }
     if (!newName.trim() || newName === oldName) {
       setRenaming(null);
       return;
@@ -177,6 +242,7 @@ export function FileManagerApp({ windowId, metadata }: Props) {
       await api.renameFile(oldPath, newPath);
       addNotification({ type: 'info', title: '已重命名', message: `${oldName} → ${newName}` });
       loadFiles(currentPath);
+      notifyDesktop();
     } catch (err: any) {
       addNotification({ type: 'error', title: '重命名失败', message: err.message });
     }
@@ -233,6 +299,7 @@ export function FileManagerApp({ windowId, metadata }: Props) {
         });
       }
       loadFiles(currentPath);
+      notifyDesktop();
     } catch (err: any) {
       addNotification({ type: 'error', title: '创建失败', message: err.message });
     }
@@ -397,27 +464,9 @@ export function FileManagerApp({ windowId, metadata }: Props) {
 
   const selectFile = (file: FileEntry, e: React.MouseEvent) => {
     const names = filtered.map((f) => f.name);
-    if (e.shiftKey && lastClickedRef.current) {
-      const a = names.indexOf(lastClickedRef.current);
-      const b = names.indexOf(file.name);
-      if (a >= 0 && b >= 0) {
-        const [lo, hi] = a < b ? [a, b] : [b, a];
-        setSelectedFiles(new Set(names.slice(lo, hi + 1)));
-        return;
-      }
-    }
-    if (e.metaKey || e.ctrlKey) {
-      setSelectedFiles((prev) => {
-        const next = new Set(prev);
-        if (next.has(file.name)) next.delete(file.name);
-        else next.add(file.name);
-        return next;
-      });
-      lastClickedRef.current = file.name;
-      return;
-    }
-    setSelectedFiles(new Set([file.name]));
-    lastClickedRef.current = file.name;
+    const next = applyFinderSelection(names, selectedFiles, file.name, e, lastClickedRef.current);
+    setSelectedFiles(next.selected);
+    lastClickedRef.current = next.lastClicked;
   };
 
   const uploadItemsToDir = useCallback(
@@ -469,9 +518,37 @@ export function FileManagerApp({ windowId, metadata }: Props) {
     input.click();
   };
 
+  const handleEmptyContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (trashMode) {
+      showContextMenu(e.clientX, e.clientY, [
+        { label: '清倒废纸篓', action: () => void handleEmptyTrash(), disabled: files.length === 0 },
+      ]);
+      return;
+    }
+    showContextMenu(e.clientX, e.clientY, [
+      { label: '新建文件夹', action: () => { setNewItemMode('folder'); setNewItemName('未命名文件夹'); } },
+      { label: '新建文件', action: () => { setNewItemMode('file'); setNewItemName('新建文件.txt'); } },
+    ]);
+  };
+
   const handleFileContextMenu = (e: React.MouseEvent, file: FileEntry) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!selectedFiles.has(file.name)) {
+      setSelectedFiles(new Set([file.name]));
+      lastClickedRef.current = file.name;
+    }
+    if (trashMode) {
+      showContextMenu(e.clientX, e.clientY, [
+        { label: '放回原处', action: () => void handleRestore(selectedFiles.has(file.name) && selectedFiles.size > 1 ? [...selectedFiles] : [file.name]) },
+        { label: '彻底删除', action: () => void handleDelete(file.name) },
+        { label: '', action: () => {}, separator: true },
+        { label: '清倒废纸篓', action: () => void handleEmptyTrash() },
+      ]);
+      return;
+    }
     const fullPath = currentPath === '/' ? `/${file.name}` : `${currentPath}/${file.name}`;
     const copyPath = () => {
       navigator.clipboard.writeText(fullPath);
@@ -509,14 +586,16 @@ export function FileManagerApp({ windowId, metadata }: Props) {
         ? [{ label: '解压到此处', action: () => void handleExtract(file.name) }]
         : []),
       { label: '', action: () => {}, separator: true },
-      { label: '重命名', action: () => { setRenaming(file.name); setRenameValue(file.name); }, shortcut: 'F2' },
-      { label: '删除', action: () => handleDelete(file.name), shortcut: 'Del' },
+      { label: '重命名', action: () => { setRenaming(file.name); setRenameValue(file.name); }, shortcut: '↩' },
+      { label: '移到废纸篓', action: () => handleDelete(file.name), shortcut: '⌘⌫' },
       { label: '', action: () => {}, separator: true },
       { label: '属性', action: () => addNotification({ type: 'info', title: file.name, message: attrMsg }) },
     ]);
   };
 
-  const breadcrumbs = currentPath === '/' ? ['根目录'] : ['根目录', ...currentPath.split('/').filter(Boolean)];
+  const breadcrumbs = trashMode
+    ? ['废纸篓']
+    : currentPath === '/' ? ['根目录'] : ['根目录', ...currentPath.split('/').filter(Boolean)];
   let filtered = search ? files.filter((f) => f.name.toLowerCase().includes(search.toLowerCase())) : files;
   filtered = [...filtered].sort((a, b) => {
     let cmp = 0;
@@ -541,9 +620,44 @@ export function FileManagerApp({ windowId, metadata }: Props) {
   });
 
   return (
-    <div className="h-full flex flex-col text-sm">
+    <div
+      className="h-full flex flex-col text-sm outline-none"
+      tabIndex={0}
+      data-file-manager="true"
+      onMouseDown={(e) => {
+        const target = e.target as HTMLElement;
+        if (target.closest('input,textarea,button,select')) return;
+        e.currentTarget.focus();
+      }}
+      onContextMenu={handleEmptyContextMenu}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Delete' || (e.key === 'Backspace' && (e.metaKey || e.ctrlKey))) {
+          if (selectedFiles.size === 0 || renaming) return;
+          e.preventDefault();
+          const first = [...selectedFiles][0];
+          if (first) void handleDelete(first);
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+          if (renaming) return;
+          e.preventDefault();
+          setSelectedFiles(new Set(filtered.map((f) => f.name)));
+          return;
+        }
+        if (e.key === 'Enter' && selectedFiles.size === 1) {
+          const name = [...selectedFiles][0]!;
+          const file = files.find((f) => f.name === name);
+          if (!file || trashMode) return;
+          if (file.type === 'directory') navigateTo(file.name);
+          else openFile(file.name);
+        }
+      }}
+      onClick={() => setSelectedFiles(new Set())}
+    >
       {/* Toolbar */}
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-white/5 bg-white/[0.02]">
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-white/5 bg-white/[0.02] overflow-x-auto" onClick={(e) => e.stopPropagation()}>
+        {!trashMode && (
+          <>
         <button onClick={goUp} className="p-1.5 rounded hover:bg-white/10 transition-colors" title="上一级 (Alt+↑)">
           <ArrowUp size={14} className="text-desktop-muted" />
         </button>
@@ -553,6 +667,8 @@ export function FileManagerApp({ windowId, metadata }: Props) {
         <button onClick={() => setCurrentPath(`/${SPACE_MOUNT_DIR}`)} className="p-1.5 rounded hover:bg-white/10 transition-colors" title="共享空间：和空间成员共用的文件">
           <Users size={14} className="text-desktop-muted" />
         </button>
+          </>
+        )}
         <button onClick={() => loadFiles(currentPath)} className="p-1.5 rounded hover:bg-white/10 transition-colors" title="刷新">
           <RefreshCw size={14} className={`text-desktop-muted ${loading ? 'animate-spin' : ''}`} />
         </button>
@@ -560,13 +676,34 @@ export function FileManagerApp({ windowId, metadata }: Props) {
         <div className="w-px h-5 bg-white/10" />
 
         {/* New file/folder buttons */}
+        {trashMode ? (
+          <>
+            <button
+              onClick={() => void handleRestore()}
+              disabled={selectedFiles.size === 0}
+              className="shrink-0 whitespace-nowrap px-2 py-1 text-[11px] rounded hover:bg-white/10 disabled:opacity-40"
+            >
+              放回原处
+            </button>
+            <button
+              onClick={() => void handleEmptyTrash()}
+              disabled={files.length === 0}
+              className="shrink-0 whitespace-nowrap px-2 py-1 text-[11px] rounded hover:bg-white/10 disabled:opacity-40"
+            >
+              清倒废纸篓
+            </button>
+          </>
+        ) : (
         <button
-          onClick={() => { setNewItemMode('folder'); setNewItemName('新建文件夹'); }}
+          onClick={() => { setNewItemMode('folder'); setNewItemName('未命名文件夹'); }}
           className="p-1.5 rounded hover:bg-white/10 transition-colors"
           title="新建文件夹"
         >
           <FolderPlus size={14} className="text-desktop-muted" />
         </button>
+        )}
+        {!trashMode && (
+        <>
         <button
           onClick={() => { setNewItemMode('ttl-folder'); setNewItemName('安全文件夹'); setNewTtlSeconds(300); }}
           className="p-1.5 rounded hover:bg-white/10 transition-colors"
@@ -581,6 +718,10 @@ export function FileManagerApp({ windowId, metadata }: Props) {
         >
           <FilePlus size={14} className="text-desktop-muted" />
         </button>
+        </>
+        )}
+        {!trashMode && (
+        <>
         <button
           onClick={handleUpload}
           className="p-1.5 rounded hover:bg-white/10 transition-colors"
@@ -604,6 +745,8 @@ export function FileManagerApp({ windowId, metadata }: Props) {
         >
           <Archive size={14} className="text-desktop-muted" />
         </button>
+        </>
+        )}
         {downloading && (
           <button
             type="button"
@@ -626,7 +769,7 @@ export function FileManagerApp({ windowId, metadata }: Props) {
         )}
 
         {/* 宿主机路径 */}
-        {workspacePath && (
+        {workspacePath && !trashMode && (
           <div className="flex items-center gap-1 px-2 py-1 rounded bg-white/5 text-[11px] text-desktop-muted shrink-0 max-w-[240px]" title="沙箱在宿主机上的路径，点击复制">
             <HardDrive size={12} className="shrink-0 text-desktop-muted/70" />
             <span className="truncate font-mono">{workspacePath}</span>
@@ -646,7 +789,7 @@ export function FileManagerApp({ windowId, metadata }: Props) {
             </button>
           </div>
         )}
-        {workspacePath && <div className="w-px h-5 bg-white/10 shrink-0" />}
+        {workspacePath && !trashMode && <div className="w-px h-5 bg-white/10 shrink-0" />}
 
         {/* Breadcrumb */}
         <div className="flex items-center gap-1 flex-1 text-xs text-desktop-muted overflow-hidden mx-2">
@@ -677,7 +820,7 @@ export function FileManagerApp({ windowId, metadata }: Props) {
             placeholder="搜索..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-40 pl-7 pr-2 py-1 text-xs bg-white/5 border border-white/10 rounded-md text-desktop-text placeholder:text-desktop-muted/50 focus:outline-none focus:border-desktop-highlight/50"
+            className="w-40 shrink-0 pl-7 pr-2 py-1 text-xs bg-white/5 border border-white/10 rounded-md text-desktop-text placeholder:text-desktop-muted/50 focus:outline-none focus:border-desktop-highlight/50"
           />
         </div>
       </div>
@@ -685,6 +828,11 @@ export function FileManagerApp({ windowId, metadata }: Props) {
       {/* File list (supports dragging files/folders from host OS into current directory or onto any subfolder) */}
       <div
         className="flex-1 overflow-auto p-2 relative"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (e.target === e.currentTarget) setSelectedFiles(new Set());
+        }}
+        onContextMenu={handleEmptyContextMenu}
         onDragEnter={(e) => {
           if (!isExternalFileDrag(e.dataTransfer)) return;
           e.stopPropagation();
@@ -856,17 +1004,51 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                       ? 'bg-desktop-highlight/10'
                       : 'hover:bg-white/5'
                 }`}
+                onDragLeave={() => {
+                  if (dragOverFolder === file.name) setDragOverFolder(null);
+                }}
+                draggable={!trashMode && renaming !== file.name}
+                onDragStart={(e) => {
+                  if (trashMode) return;
+                  const names = selectedFiles.has(file.name) ? [...selectedFiles] : [file.name];
+                  e.dataTransfer.setData('application/x-xcomputer-paths', JSON.stringify(names.map(fullPathOf)));
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
                 onDragOver={(e) => {
                   if (file.type === 'directory' && isExternalFileDrag(e.dataTransfer)) {
                     e.preventDefault();
                     e.stopPropagation();
                     setDragOverFolder(file.name);
+                    return;
+                  }
+                  if (file.type === 'directory' && e.dataTransfer.types.includes('application/x-xcomputer-paths')) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragOverFolder(file.name);
                   }
                 }}
-                onDragLeave={() => {
-                  if (dragOverFolder === file.name) setDragOverFolder(null);
-                }}
                 onDrop={async (e) => {
+                  const internal = e.dataTransfer.getData('application/x-xcomputer-paths');
+                  if (file.type === 'directory' && internal) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragOverFolder(null);
+                    const paths = JSON.parse(internal) as string[];
+                    const destDir = fullPathOf(file.name);
+                    try {
+                      for (const src of paths) {
+                        if (src === destDir || destDir.startsWith(`${src}/`)) continue;
+                        const base = src.split('/').filter(Boolean).pop();
+                        if (!base) continue;
+                        await api.renameFile(src, `${destDir}/${base}`);
+                      }
+                      loadFiles(currentPath);
+                      notifyDesktop();
+                    } catch (err: any) {
+                      addNotification({ type: 'error', title: '移动失败', message: err.message });
+                    }
+                    return;
+                  }
                   if (file.type !== 'directory' || !isExternalFileDrag(e.dataTransfer)) return;
                   e.preventDefault();
                   e.stopPropagation();
@@ -878,8 +1060,9 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                   const subDir = base ? `${base}/${file.name}` : file.name;
                   await uploadItemsToDir(items, subDir);
                 }}
-                onClick={(e) => selectFile(file, e)}
+                onClick={(e) => { e.stopPropagation(); selectFile(file, e); }}
                 onDoubleClick={() => {
+                  if (trashMode) return;
                   if (file.type === 'directory') navigateTo(file.name);
                   else openFile(file.name);
                 }}
@@ -932,7 +1115,7 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                 <span className="w-36 text-[11px] text-desktop-muted text-right shrink-0">{formatDateTime(file.created)}</span>
 
                 <div className="flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity w-24 justify-end">
-                  {file.type === 'file' && file.name.toLowerCase().endsWith('.zip') ? (
+                  {!trashMode && (file.type === 'file' && file.name.toLowerCase().endsWith('.zip') ? (
                     <button
                       className="p-1 rounded hover:bg-white/10"
                       onClick={(e) => { e.stopPropagation(); void handleExtract(file.name); }}
@@ -956,7 +1139,8 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                     >
                       <Package size={12} className="text-desktop-muted" />
                     </button>
-                  )}
+                  ))}
+                  {!trashMode && (
                   <button
                     className="p-1 rounded hover:bg-white/10"
                     onClick={(e) => { e.stopPropagation(); setRenaming(file.name); setRenameValue(file.name); }}
@@ -964,10 +1148,11 @@ export function FileManagerApp({ windowId, metadata }: Props) {
                   >
                     <Edit size={12} className="text-desktop-muted" />
                   </button>
+                  )}
                   <button
                     className="p-1 rounded hover:bg-red-500/20"
                     onClick={(e) => { e.stopPropagation(); handleDelete(file.name); }}
-                    title="删除"
+                    title={trashMode ? '彻底删除' : '移到废纸篓'}
                   >
                     <Trash2 size={12} className="text-desktop-muted" />
                   </button>
@@ -1004,7 +1189,7 @@ export function FileManagerApp({ windowId, metadata }: Props) {
           </span>
         )}
         {downloadHint && <span className="truncate text-sky-300/90">· {downloadHint}</span>}
-        <span className="ml-auto font-mono">{currentPath}</span>
+        <span className="ml-auto font-mono">{trashMode ? '废纸篓' : currentPath}</span>
       </div>
     </div>
   );

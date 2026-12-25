@@ -15,6 +15,7 @@ import { broadcastToUser } from '../wsBroadcast.js';
 import { contentRangeHeader, parseByteRange } from '../tooling/httpRange.js';
 import { getDownloadArchiveStore } from '../tooling/DownloadArchiveStore.js';
 import { clampTtlSeconds, getDirTtlInfo, TTL_PRESETS, writeTtlConfig } from '../tooling/ttlFolder.js';
+import { deleteTrashItems, emptyTrash, listTrash, moveToTrash, restoreFromTrash } from '../tooling/trash.js';
 import {
   compressToZip,
   defaultCompressDest,
@@ -536,6 +537,72 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
       await fs.mkdir(dirPath);
       notifyFsChanged(req, dirPath, 'mkdir');
       res.json({ success: true, path: dirPath });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  /** 废纸篓列表 */
+  router.get('/trash', async (req, res) => {
+    try {
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const items = await listTrash(fs);
+      res.json({ items });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  /** 移到废纸篓（可批量） */
+  router.post('/trash', async (req, res) => {
+    try {
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const paths = Array.isArray(req.body?.paths)
+        ? req.body.paths
+        : typeof req.body?.path === 'string'
+          ? [req.body.path]
+          : [];
+      const items = await moveToTrash(fs, paths);
+      for (const item of items) notifyFsChanged(req, item.originalPath, 'trash');
+      res.json({ success: true, items });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  /** 从废纸篓放回原处 */
+  router.post('/trash/restore', async (req, res) => {
+    try {
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+      const restored = await restoreFromTrash(fs, ids);
+      for (const item of restored) notifyFsChanged(req, item.path, 'restore');
+      res.json({ success: true, restored });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  /** 清空废纸篓 */
+  router.post('/trash/empty', async (req, res) => {
+    try {
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const count = await emptyTrash(fs);
+      notifyFsChanged(req, '.Trash', 'empty-trash');
+      res.json({ success: true, count });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  /** 彻底删除废纸篓中的指定项目 */
+  router.post('/trash/delete', async (req, res) => {
+    try {
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+      const count = await deleteTrashItems(fs, ids);
+      notifyFsChanged(req, '.Trash', 'delete-trash');
+      res.json({ success: true, count });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
