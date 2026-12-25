@@ -16,6 +16,7 @@ import { WindowManager } from './WindowManager';
 import { DesktopIcons } from './DesktopIcons';
 import { NotificationCenter } from './NotificationCenter';
 import { collectDroppedFiles, isExternalFileDrag, uploadDroppedFiles } from '@/utils/dropUpload';
+import { nextUntitledName } from '@/utils/finderSelection';
 import { Upload } from 'lucide-react';
 import { registerPushWorker } from '@/utils/webPush';
 import { ContextMenu } from './ContextMenu';
@@ -146,14 +147,47 @@ export function Desktop() {
       {
         label: '新建文件夹',
         action: () => {
+          void (async () => {
+            try {
+              await api.createDir('/桌面');
+              const listed = await api.listFiles('/桌面');
+              const names = (listed.entries || []).map((entry: { name: string }) => entry.name);
+              const name = nextUntitledName(names);
+              await api.createDir(`/桌面/${name}`);
+              window.dispatchEvent(new Event('x:desktop-files-changed'));
+              window.dispatchEvent(new CustomEvent('x:desktop-rename-file', { detail: name }));
+            } catch (err) {
+              addNotification({
+                type: 'error',
+                title: '无法新建文件夹',
+                message: err instanceof Error ? err.message : '创建失败',
+              });
+            }
+          })();
+        },
+        shortcut: '⇧⌘N',
+      },
+      {
+        label: '新建应用文件夹',
+        action: () => {
           cfg.addFolder('新文件夹', 'FolderOpen', folderCol, folderRow);
         },
-        shortcut: '⌘N',
       },
       { label: '打开终端', action: () => ds.openApp('terminal'), shortcut: '⌘T' },
       { label: '打开 AI 助手', action: () => ds.openApp('chat') },
       { label: '打开 X 主脑', action: () => ds.openApp('x') },
       { label: '', action: () => {}, separator: true },
+      { label: '打开废纸篓', action: () => ds.openApp('file-manager', { trash: true, initialPath: '/.Trash', windowTitle: '废纸篓' }) },
+      { label: '粘贴', action: () => {
+        void import('@/utils/fileClipboard').then(async ({ getFileClipboard }) => {
+          const clip = getFileClipboard();
+          if (!clip?.paths.length) return;
+          const { pushFileUndo } = await import('@/utils/fileUndo');
+          const result = await api.copyFiles(clip.paths, '/桌面');
+          pushFileUndo({ kind: 'copy', created: (result.copied || []).map((item) => item.to) });
+          window.dispatchEvent(new Event('x:desktop-files-changed'));
+        });
+      } },
       { label: '搜索', action: () => cfg.toggleSearch(), shortcut: '⌘K' },
       { label: '系统设置', action: () => ds.openApp('settings') },
       { label: '', action: () => {}, separator: true },
@@ -170,6 +204,7 @@ export function Desktop() {
         onClick={() => {
           const cfg = useConfigStore.getState();
           if (cfg.contextMenu.visible) hideContextMenu();
+          window.dispatchEvent(new Event('x:desktop-clear-selection'));
         }}
       >
         <WallpaperLayer />
@@ -206,6 +241,11 @@ export function Desktop() {
       onClick={() => {
         const cfg = useConfigStore.getState();
         if (cfg.contextMenu.visible) hideContextMenu();
+        if ((window as Window & { __xDesktopMarquee?: boolean }).__xDesktopMarquee) {
+          (window as Window & { __xDesktopMarquee?: boolean }).__xDesktopMarquee = false;
+          return;
+        }
+        window.dispatchEvent(new Event('x:desktop-clear-selection'));
       }}
     >
       <WallpaperLayer />

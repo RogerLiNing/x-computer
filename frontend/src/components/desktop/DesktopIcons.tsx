@@ -7,6 +7,14 @@ import { useAdminStore } from '@/store/adminStore';
 import { getAllApps } from '@/appRegistry';
 import { useAppRegistryRevision } from '@/hooks/useAppRegistry';
 import { api } from '@/utils/api';
+import { applyFinderSelection } from '@/utils/finderSelection';
+import { namesInMarquee, normalizeRect } from '@/utils/finderMarquee';
+import { getFileClipboard, setFileClipboard } from '@/utils/fileClipboard';
+import { pushFileUndo } from '@/utils/fileUndo';
+import { applyFileUndo } from '@/utils/applyFileUndo';
+import { TAG_COLORS } from '@/utils/fileTags';
+import { QuickLookOverlay, type QuickLookTarget } from '@/components/desktop/QuickLookOverlay';
+import { GetInfoPanel, type GetInfoData } from '@/components/desktop/GetInfoPanel';
 import { getUserId } from '@/utils/userId';
 import {
   collectDroppedFiles,
@@ -51,6 +59,8 @@ interface DesktopFileEntry {
   type: 'file' | 'directory';
   size: number;
   modified?: string;
+  created?: string;
+  tags?: string[];
 }
 
 type DragItem =
@@ -68,6 +78,8 @@ interface ActiveDragState {
   targetCol: number;
   targetRow: number;
   hoverAppFolderId: string | null;
+  hoverTrash: boolean;
+  hoverFsFolder: string | null;
 }
 
 function formatBytes(bytes: number): string {
@@ -118,6 +130,7 @@ export function DesktopIcons() {
   const renameInputRef = useRef<HTMLInputElement>(null);
 
   const openApp = useDesktopStore((s) => s.openApp);
+  const hasFocusedWindow = useDesktopStore((s) => s.windows.some((w) => w.isFocused && !w.isMinimized));
   const desktopIconPositions = useConfigStore((s) => s.desktopIconPositions);
   const setDesktopIconPosition = useConfigStore((s) => s.setDesktopIconPosition);
   const appFolders = useConfigStore((s) => s.appFolders);
@@ -147,6 +160,18 @@ export function DesktopIcons() {
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
   const dragRef = useRef<ActiveDragState | null>(null);
   const justDraggedRef = useRef(false);
+  const [selectedFileNames, setSelectedFileNames] = useState<Set<string>>(new Set());
+  const lastSelectedFileRef = useRef<string | null>(null);
+  const [renamingFileName, setRenamingFileName] = useState<string | null>(null);
+  const [renameFileValue, setRenameFileValue] = useState('');
+  const [trashCount, setTrashCount] = useState(0);
+  const [trashDropActive, setTrashDropActive] = useState(false);
+  const fileRenameInputRef = useRef<HTMLInputElement>(null);
+  const [quickLook, setQuickLook] = useState<QuickLookTarget | null>(null);
+  const [info, setInfo] = useState<GetInfoData | null>(null);
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const springTimerRef = useRef<number | null>(null);
+  const springFolderRef = useRef<string | null>(null);
 
   // 动态计算整块桌面可用列数，允许把图标/文件拖到桌面任意位置
   useEffect(() => {
@@ -182,12 +207,45 @@ export function DesktopIcons() {
     }
   }, []);
 
+  const loadTrashCount = useCallback(async () => {
+    try {
+      const res = await api.listTrash();
+      setTrashCount(res.items?.length ?? 0);
+    } catch {
+      setTrashCount(0);
+    }
+  }, []);
+
   useEffect(() => {
     void loadDesktopFiles();
-    const onRefresh = () => { void loadDesktopFiles(); };
+    void loadTrashCount();
+    const onRefresh = () => { void loadDesktopFiles(); void loadTrashCount(); };
+    const onRename = (event: Event) => {
+      const name = (event as CustomEvent<string>).detail;
+      if (!name) return;
+      setRenamingFileName(name);
+      setRenameFileValue(name);
+      setSelectedFileNames(new Set([name]));
+    };
+    const onClear = () => setSelectedFileNames(new Set());
     window.addEventListener('x:desktop-files-changed', onRefresh);
-    return () => window.removeEventListener('x:desktop-files-changed', onRefresh);
-  }, [loadDesktopFiles]);
+    window.addEventListener('x:trash-changed', onRefresh);
+    window.addEventListener('x:desktop-rename-file', onRename);
+    window.addEventListener('x:desktop-clear-selection', onClear);
+    return () => {
+      window.removeEventListener('x:desktop-files-changed', onRefresh);
+      window.removeEventListener('x:trash-changed', onRefresh);
+      window.removeEventListener('x:desktop-rename-file', onRename);
+      window.removeEventListener('x:desktop-clear-selection', onClear);
+    };
+  }, [loadDesktopFiles, loadTrashCount]);
+
+  useEffect(() => {
+    if (renamingFileName && fileRenameInputRef.current) {
+      fileRenameInputRef.current.focus();
+      fileRenameInputRef.current.select();
+    }
+  }, [renamingFileName]);
 
   // Filter apps into root-level and foldered apps
   const { rootApps } = useMemo(() => {
@@ -396,6 +454,8 @@ export function DesktopIcons() {
         targetCol: cell.col,
         targetRow: cell.row,
         hoverAppFolderId: null,
+        hoverTrash: false,
+        hoverFsFolder: null,
       };
       dragRef.current = initial;
 
@@ -413,6 +473,24 @@ export function DesktopIcons() {
           const hit = appFolders.find((f) => f.col === nextCell.col && f.row === nextCell.row);
           if (hit) hoverAppFolderId = hit.id;
         }
+        const hitEl = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
+        const hoverTrash = Boolean(hitEl?.closest('[data-trash-drop]'));
+        const folderEl = hitEl?.closest('[data-desktop-file-name]') as HTMLElement | null;
+        const hoverFsFolder =
+          cur.item.kind === 'file' && folderEl?.dataset.desktopFileType === 'directory'
+            ? folderEl.dataset.desktopFileName ?? null
+            : null;
+        const nextHoverFolder = hoverFsFolder && hoverFsFolder !== (cur.item.kind === 'file' ? cur.item.entry.name : '') ? hoverFsFolder : null;
+        if (nextHoverFolder !== springFolderRef.current) {
+          springFolderRef.current = nextHoverFolder;
+          if (springTimerRef.current) window.clearTimeout(springTimerRef.current);
+          springTimerRef.current = nextHoverFolder
+            ? window.setTimeout(() => {
+                openApp('file-manager', { initialPath: `/${DESKTOP_DIR}/${nextHoverFolder}` });
+              }, 800)
+            : null;
+        }
+        setTrashDropActive(hoverTrash);
         const updated: ActiveDragState = {
           ...cur,
           currentX: ev.clientX,
@@ -421,6 +499,8 @@ export function DesktopIcons() {
           targetCol: nextCell.col,
           targetRow: nextCell.row,
           hoverAppFolderId,
+          hoverTrash,
+          hoverFsFolder: hoverFsFolder && hoverFsFolder !== (cur.item.kind === 'file' ? cur.item.entry.name : '') ? hoverFsFolder : null,
         };
         dragRef.current = updated;
         setDragState(updated);
@@ -434,13 +514,56 @@ export function DesktopIcons() {
         const finished = dragRef.current;
         dragRef.current = null;
         setDragState(null);
+        setTrashDropActive(false);
+        if (springTimerRef.current) window.clearTimeout(springTimerRef.current);
+        springTimerRef.current = null;
+        springFolderRef.current = null;
         if (!finished || !finished.moved) return;
         justDraggedRef.current = true;
         window.setTimeout(() => {
           justDraggedRef.current = false;
         }, 0);
 
-        const { item: dragged, targetCol, targetRow, hoverAppFolderId } = finished;
+        const { item: dragged, targetCol, targetRow, hoverAppFolderId, hoverTrash, hoverFsFolder } = finished;
+        if (dragged.kind === 'file' && hoverTrash) {
+          const names = selectedFileNames.has(dragged.entry.name) ? [...selectedFileNames] : [dragged.entry.name];
+          void (async () => {
+            try {
+              const trashed = await api.moveToTrash(names.map((name) => `/${DESKTOP_DIR}/${name}`));
+              pushFileUndo({ kind: 'trash', ids: (trashed.items || []).map((item) => item.id) });
+              setSelectedFileNames(new Set());
+              await loadDesktopFiles();
+              await loadTrashCount();
+            } catch (err) {
+              addNotification({
+                type: 'error',
+                title: '无法移到废纸篓',
+                message: err instanceof Error ? err.message : '操作失败',
+              });
+            }
+          })();
+          return;
+        }
+        if (dragged.kind === 'file' && hoverFsFolder) {
+          const names = selectedFileNames.has(dragged.entry.name) ? [...selectedFileNames] : [dragged.entry.name];
+          void (async () => {
+            try {
+              for (const name of names) {
+                if (name === hoverFsFolder) continue;
+                await api.renameFile(`/${DESKTOP_DIR}/${name}`, `/${DESKTOP_DIR}/${hoverFsFolder}/${name}`);
+              }
+              setSelectedFileNames(new Set());
+              await loadDesktopFiles();
+            } catch (err) {
+              addNotification({
+                type: 'error',
+                title: '移动失败',
+                message: err instanceof Error ? err.message : '无法移入文件夹',
+              });
+            }
+          })();
+          return;
+        }
         if (dragged.kind === 'app') {
           if (hoverAppFolderId) {
             addAppToFolder(hoverAppFolderId, dragged.id as AppIdentifier);
@@ -465,7 +588,7 @@ export function DesktopIcons() {
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [addAppToFolder, appFolders, findNearestFreeCell, pointerToCell, setDesktopIconPosition, setFolderPosition],
+    [addAppToFolder, addNotification, appFolders, findNearestFreeCell, loadDesktopFiles, loadTrashCount, openApp, pointerToCell, selectedFileNames, setDesktopIconPosition, setFolderPosition],
   );
 
   const handleOpenEntry = useCallback(
@@ -515,20 +638,44 @@ export function DesktopIcons() {
 
   const handleDeleteEntry = useCallback(
     async (entry: DesktopFileEntry) => {
-      if (!window.confirm(`确定删除桌面${entry.type === 'directory' ? '文件夹' : '文件'}「${entry.name}」吗？`)) return;
+      const names = selectedFileNames.has(entry.name) && selectedFileNames.size > 1
+        ? [...selectedFileNames]
+        : [entry.name];
       try {
-        await api.deleteFile(`/${DESKTOP_DIR}/${entry.name}`);
+        const trashed = await api.moveToTrash(names.map((name) => `/${DESKTOP_DIR}/${name}`));
+        pushFileUndo({ kind: 'trash', ids: (trashed.items || []).map((item) => item.id) });
+        setSelectedFileNames(new Set());
         await loadDesktopFiles();
+        await loadTrashCount();
       } catch (err) {
         addNotification({
           type: 'error',
-          title: '删除失败',
+          title: '无法移到废纸篓',
           message: err instanceof Error ? err.message : '删除失败',
         });
       }
     },
-    [addNotification, loadDesktopFiles],
+    [addNotification, loadDesktopFiles, loadTrashCount, selectedFileNames],
   );
+
+  const commitFileRename = useCallback(async () => {
+    if (!renamingFileName) return;
+    const next = renameFileValue.trim();
+    const current = renamingFileName;
+    setRenamingFileName(null);
+    if (!next || next === current) return;
+    try {
+      await api.renameFile(`/${DESKTOP_DIR}/${current}`, `/${DESKTOP_DIR}/${next}`);
+      pushFileUndo({ kind: 'rename', pairs: [{ from: `/${DESKTOP_DIR}/${current}`, to: `/${DESKTOP_DIR}/${next}` }] });
+      await loadDesktopFiles();
+    } catch (err) {
+      addNotification({
+        type: 'error',
+        title: '重命名失败',
+        message: err instanceof Error ? err.message : '无法重命名',
+      });
+    }
+  }, [addNotification, loadDesktopFiles, renameFileValue, renamingFileName]);
 
   const handleDesktopFolderExternalDrop = useCallback(
     async (e: React.DragEvent, folderName: string) => {
@@ -563,16 +710,125 @@ export function DesktopIcons() {
     (e: React.MouseEvent, entry: DesktopFileEntry) => {
       e.preventDefault();
       e.stopPropagation();
+      if (!selectedFileNames.has(entry.name)) {
+        setSelectedFileNames(new Set([entry.name]));
+        lastSelectedFileRef.current = entry.name;
+      }
       showContextMenu(e.clientX, e.clientY, [
-        { label: entry.type === 'directory' ? '打开文件夹' : '打开 / 预览', action: () => void handleOpenEntry(entry) },
+        { label: entry.type === 'directory' ? '打开' : '打开', action: () => void handleOpenEntry(entry) },
         ...(entry.type === 'file' ? [{ label: '下载到本地', action: () => void handleDownloadEntry(entry) }] : []),
-        { label: '在文件管理中查看', action: () => openApp('file-manager', { initialPath: `/${DESKTOP_DIR}` }) },
+        { label: '在文件管理中查看', action: () => openApp('file-manager', { initialPath: entry.type === 'directory' ? `/${DESKTOP_DIR}/${entry.name}` : `/${DESKTOP_DIR}` }) },
+        { label: '快速查看', action: () => setQuickLook({ path: `/${DESKTOP_DIR}/${entry.name}`, name: entry.name, type: entry.type }), shortcut: '空格' },
+        { label: '复制', action: () => setFileClipboard((selectedFileNames.has(entry.name) && selectedFileNames.size > 1 ? [...selectedFileNames] : [entry.name]).map((name) => `/${DESKTOP_DIR}/${name}`)), shortcut: '⌘C' },
+        { label: '制作副本', action: () => {
+          const names = selectedFileNames.has(entry.name) && selectedFileNames.size > 1 ? [...selectedFileNames] : [entry.name];
+          void api.copyFiles(names.map((name) => `/${DESKTOP_DIR}/${name}`), `/${DESKTOP_DIR}`, true).then((result) => {
+            pushFileUndo({ kind: 'copy', created: (result.copied || []).map((item) => item.to) });
+            void loadDesktopFiles();
+          });
+        }, shortcut: '⌘D' },
+        { label: '重命名', action: () => { setRenamingFileName(entry.name); setRenameFileValue(entry.name); } },
         { label: '', action: () => {}, separator: true },
-        { label: '删除', action: () => void handleDeleteEntry(entry) },
+        ...TAG_COLORS.map((tag) => ({
+          label: `${entry.tags?.includes(tag.id) ? '✓ ' : ''}标签：${tag.label}`,
+          action: () => {
+            const next = entry.tags?.includes(tag.id) ? (entry.tags || []).filter((item) => item !== tag.id) : [...(entry.tags || []), tag.id];
+            void api.setFileTags(`/${DESKTOP_DIR}/${entry.name}`, next).then(() => loadDesktopFiles());
+          },
+        })),
+        { label: '显示简介', action: () => setInfo({
+          name: entry.name,
+          path: `/${DESKTOP_DIR}/${entry.name}`,
+          type: entry.type,
+          size: entry.size,
+          created: entry.created,
+          modified: entry.modified,
+          tags: entry.tags ?? [],
+        }), shortcut: '⌘I' },
+        { label: '', action: () => {}, separator: true },
+        { label: '移到废纸篓', action: () => void handleDeleteEntry(entry), shortcut: '⌘⌫' },
       ]);
     },
-    [handleDeleteEntry, handleDownloadEntry, handleOpenEntry, openApp, showContextMenu],
+    [handleDeleteEntry, handleDownloadEntry, handleOpenEntry, openApp, selectedFileNames, showContextMenu],
   );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (hasFocusedWindow) return;
+      if (target?.closest('input,textarea,[contenteditable="true"],[data-app-window]')) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        if (desktopFiles.length === 0) return;
+        e.preventDefault();
+        setSelectedFileNames(new Set(desktopFiles.map((entry) => entry.name)));
+        return;
+      }
+      if (e.key === ' ' && selectedFileNames.size === 1) {
+        const entry = desktopFiles.find((item) => selectedFileNames.has(item.name));
+        if (!entry) return;
+        e.preventDefault();
+        setQuickLook((cur) => cur ? null : { path: `/${DESKTOP_DIR}/${entry.name}`, name: entry.name, type: entry.type });
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && selectedFileNames.size > 0) {
+        e.preventDefault();
+        setFileClipboard([...selectedFileNames].map((name) => `/${DESKTOP_DIR}/${name}`));
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') {
+        const clip = getFileClipboard();
+        if (!clip?.paths.length) return;
+        e.preventDefault();
+        void api.copyFiles(clip.paths, `/${DESKTOP_DIR}`).then((result) => {
+          pushFileUndo({ kind: 'copy', created: (result.copied || []).map((item) => item.to) });
+          void loadDesktopFiles();
+        });
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd' && selectedFileNames.size > 0) {
+        e.preventDefault();
+        void api.copyFiles([...selectedFileNames].map((name) => `/${DESKTOP_DIR}/${name}`), `/${DESKTOP_DIR}`, true).then((result) => {
+          pushFileUndo({ kind: 'copy', created: (result.copied || []).map((item) => item.to) });
+          void loadDesktopFiles();
+        });
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        void applyFileUndo().then(() => loadDesktopFiles());
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i' && selectedFileNames.size === 1) {
+        const entry = desktopFiles.find((item) => selectedFileNames.has(item.name));
+        if (!entry) return;
+        e.preventDefault();
+        setInfo({
+          name: entry.name,
+          path: `/${DESKTOP_DIR}/${entry.name}`,
+          type: entry.type,
+          size: entry.size,
+          created: entry.created,
+          modified: entry.modified,
+          tags: entry.tags ?? [],
+        });
+      }
+      if ((e.key === 'Backspace' && (e.metaKey || e.ctrlKey)) || e.key === 'Delete') {
+        if (selectedFileNames.size === 0) return;
+        e.preventDefault();
+        const first = desktopFiles.find((entry) => selectedFileNames.has(entry.name));
+        if (first) void handleDeleteEntry(first);
+      }
+      if (e.key === 'Enter' && selectedFileNames.size === 1) {
+        const entry = desktopFiles.find((item) => selectedFileNames.has(item.name));
+        if (!entry) return;
+        e.preventDefault();
+        setRenamingFileName(entry.name);
+        setRenameFileValue(entry.name);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [desktopFiles, handleDeleteEntry, hasFocusedWindow, loadDesktopFiles, selectedFileNames]);
 
   const handleFolderClick = useCallback(
     (folderId: string) => {
@@ -608,6 +864,20 @@ export function DesktopIcons() {
     [expandedFolderId, toggleFolderExpanded, removeFolder],
   );
 
+  const handleAppFolderContextMenu = useCallback(
+    (e: React.MouseEvent, folderId: string, folderName: string) => {
+      e.preventDefault();
+      e.stopPropagation();
+      showContextMenu(e.clientX, e.clientY, [
+        { label: '打开', action: () => handleFolderClick(folderId) },
+        { label: '重命名', action: () => handleFolderDoubleClick(folderId, folderName) },
+        { label: '', action: () => {}, separator: true },
+        { label: '删除', action: () => handleDeleteFolder(folderId) },
+      ]);
+    },
+    [handleDeleteFolder, handleFolderClick, handleFolderDoubleClick, showContextMenu],
+  );
+
   const expandedFolder = useMemo(
     () => appFolders.find((f) => f.id === expandedFolderId),
     [appFolders, expandedFolderId],
@@ -618,8 +888,46 @@ export function DesktopIcons() {
 
   return (
     <div ref={containerRef} className="absolute inset-0 pointer-events-none overflow-hidden">
+      <div
+        className="absolute inset-0 pointer-events-auto"
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          const start = { x: e.clientX, y: e.clientY };
+          const onMove = (ev: PointerEvent) => {
+            setMarquee({ x1: start.x, y1: start.y, x2: ev.clientX, y2: ev.clientY });
+            const box = normalizeRect(start, { x: ev.clientX, y: ev.clientY });
+            const nodes = [...document.querySelectorAll('[data-desktop-file-name]')] as HTMLElement[];
+            const names = namesInMarquee(nodes.map((node) => {
+              const rect = node.getBoundingClientRect();
+              return { name: node.dataset.desktopFileName || '', rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } };
+            }), box);
+            setSelectedFileNames(new Set(names.filter(Boolean)));
+          };
+          const onUp = (ev: PointerEvent) => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            setMarquee(null);
+            if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) >= 4) {
+              (window as Window & { __xDesktopMarquee?: boolean }).__xDesktopMarquee = true;
+            }
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        }}
+      />
+      {marquee && (
+        <div
+          className="fixed z-[70] pointer-events-none border border-sky-400/80 bg-sky-400/15"
+          style={{
+            left: Math.min(marquee.x1, marquee.x2),
+            top: Math.min(marquee.y1, marquee.y2),
+            width: Math.abs(marquee.x2 - marquee.x1),
+            height: Math.abs(marquee.y2 - marquee.y1),
+          }}
+        />
+      )}
       {/* 拖拽目标网格高亮 */}
-      {dragState?.moved && !dragState.hoverAppFolderId && (
+      {dragState?.moved && !dragState.hoverAppFolderId && !dragState.hoverTrash && !dragState.hoverFsFolder && (
         <div
           className="absolute rounded-2xl border-2 border-dashed border-sky-400/70 bg-sky-400/10 pointer-events-none transition-all duration-75"
           style={{
@@ -646,6 +954,7 @@ export function DesktopIcons() {
             key={`folder_${folder.id}`}
             data-folder-id={folder.id}
             onPointerDown={(e) => beginPointerDrag(e, { kind: 'folder', id: folder.id, name: folder.name })}
+            onContextMenu={(e) => handleAppFolderContextMenu(e, folder.id, folder.name)}
             className={`absolute pointer-events-auto flex items-center justify-center transition-opacity ${
               isDragging ? 'opacity-35' : ''
             }`}
@@ -814,15 +1123,28 @@ export function DesktopIcons() {
         const visual = fileIconVisual(entry);
         const isDragging = dragState?.moved && dragState.item.kind === 'file' && dragState.item.id === key;
         const isUploadTarget = entry.type === 'directory' && hoverUploadFolder === entry.name;
+        const isSelected = selectedFileNames.has(entry.name);
+        const isFsDropTarget = entry.type === 'directory' && dragState?.hoverFsFolder === entry.name;
+        const isRenamingFile = renamingFileName === entry.name;
 
         return (
           <div
             key={key}
             data-desktop-file-name={entry.name}
+            data-desktop-file-type={entry.type}
             onPointerDown={(e) => beginPointerDrag(e, { kind: 'file', id: key, entry })}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (justDraggedRef.current) return;
+              const names = desktopFiles.map((item) => item.name);
+              const next = applyFinderSelection(names, selectedFileNames, entry.name, e, lastSelectedFileRef.current);
+              setSelectedFileNames(next.selected);
+              lastSelectedFileRef.current = next.lastClicked;
+            }}
             onContextMenu={(e) => handleFileContextMenu(e, entry)}
             onDragOver={(e) => {
-              if (entry.type === 'directory' && isExternalFileDrag(e.dataTransfer)) {
+              if (entry.type !== 'directory') return;
+              if (isExternalFileDrag(e.dataTransfer) || e.dataTransfer.types.includes('application/x-xcomputer-paths')) {
                 e.preventDefault();
                 e.stopPropagation();
                 setHoverUploadFolder(entry.name);
@@ -832,11 +1154,36 @@ export function DesktopIcons() {
               if (hoverUploadFolder === entry.name) setHoverUploadFolder(null);
             }}
             onDrop={(e) => {
-              if (entry.type === 'directory') void handleDesktopFolderExternalDrop(e, entry.name);
+              if (entry.type !== 'directory') return;
+              const internal = e.dataTransfer.getData('application/x-xcomputer-paths');
+              if (internal) {
+                e.preventDefault();
+                e.stopPropagation();
+                setHoverUploadFolder(null);
+                const paths = JSON.parse(internal) as string[];
+                void (async () => {
+                  try {
+                    for (const src of paths) {
+                      const base = src.split('/').filter(Boolean).pop();
+                      if (!base) continue;
+                      await api.renameFile(src, `/${DESKTOP_DIR}/${entry.name}/${base}`);
+                    }
+                    await loadDesktopFiles();
+                  } catch (err) {
+                    addNotification({
+                      type: 'error',
+                      title: '移动失败',
+                      message: err instanceof Error ? err.message : '无法移入文件夹',
+                    });
+                  }
+                })();
+                return;
+              }
+              void handleDesktopFolderExternalDrop(e, entry.name);
             }}
             className={`absolute pointer-events-auto flex items-center justify-center cursor-grab active:cursor-grabbing transition-opacity ${
               isDragging ? 'opacity-35' : ''
-            }`}
+            } ${isSelected ? 'rounded-xl bg-white/15' : ''} ${isFsDropTarget ? 'ring-2 ring-sky-400 rounded-xl' : ''}`}
             style={{
               left: PAD_LEFT + pos.col * (CELL_W + GAP),
               top: PAD_TOP + pos.row * (CELL_H + GAP),
@@ -858,6 +1205,13 @@ export function DesktopIcons() {
                 style={{ background: visual.bg }}
               >
                 {visual.icon}
+                {!!entry.tags?.length && (
+                  <span className="absolute bottom-1 flex gap-0.5">
+                    {entry.tags.map((tag) => (
+                      <span key={tag} className={`w-1.5 h-1.5 rounded-full ${TAG_COLORS.find((item) => item.id === tag)?.className || 'bg-zinc-400'}`} />
+                    ))}
+                  </span>
+                )}
                 {entry.type === 'file' && (
                   <button
                     type="button"
@@ -872,13 +1226,106 @@ export function DesktopIcons() {
                   </button>
                 )}
               </div>
-              <span className="mt-1 text-[11px] text-white drop-shadow-lg group-hover:text-desktop-text text-center leading-tight line-clamp-2 max-w-[84px] px-1 py-0.5 rounded hover:bg-white/20 break-all">
+              {isRenamingFile ? (
+                <input
+                  ref={fileRenameInputRef}
+                  value={renameFileValue}
+                  onChange={(e) => setRenameFileValue(e.target.value)}
+                  onBlur={() => void commitFileRename()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void commitFileRename();
+                    if (e.key === 'Escape') setRenamingFileName(null);
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="mt-1 w-[84px] bg-black/60 text-white text-[11px] text-center rounded px-1 py-0.5 outline-none border border-desktop-accent"
+                />
+              ) : (
+              <span className={`mt-1 text-[11px] text-white drop-shadow-lg group-hover:text-desktop-text text-center leading-tight line-clamp-2 max-w-[84px] px-1 py-0.5 rounded break-all ${
+                isSelected ? 'bg-sky-500/80' : 'hover:bg-white/20'
+              }`}>
                 {entry.name}
               </span>
+              )}
             </div>
           </div>
         );
       })}
+
+      <div
+        data-trash-drop="true"
+        className={`absolute pointer-events-auto right-4 bottom-4 w-[88px] flex flex-col items-center cursor-pointer select-none ${
+          trashDropActive ? 'scale-110' : ''
+        }`}
+        title="废纸篓 — 拖入文件或文件夹，双击打开"
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={() => openApp('file-manager', { trash: true, initialPath: '/.Trash', windowTitle: '废纸篓' })}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          showContextMenu(e.clientX, e.clientY, [
+            { label: '打开', action: () => openApp('file-manager', { trash: true, initialPath: '/.Trash', windowTitle: '废纸篓' }) },
+            { label: '', action: () => {}, separator: true },
+            {
+              label: '清倒废纸篓',
+              disabled: trashCount === 0,
+              action: () => {
+                if (!window.confirm('清倒废纸篓后将无法恢复，确定继续吗？')) return;
+                void api.emptyTrash().then(() => {
+                  setTrashCount(0);
+                  window.dispatchEvent(new Event('x:trash-changed'));
+                }).catch((err) => {
+                  addNotification({
+                    type: 'error',
+                    title: '清空失败',
+                    message: err instanceof Error ? err.message : '无法清空废纸篓',
+                  });
+                });
+              },
+            },
+          ]);
+        }}
+        onDragOver={(e) => {
+          if (isExternalFileDrag(e.dataTransfer)) return;
+          if (!e.dataTransfer.types.includes('application/x-xcomputer-paths')) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setTrashDropActive(true);
+        }}
+        onDragLeave={() => setTrashDropActive(false)}
+        onDrop={(e) => {
+          const internal = e.dataTransfer.getData('application/x-xcomputer-paths');
+          if (!internal) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setTrashDropActive(false);
+          const paths = JSON.parse(internal) as string[];
+          void api.moveToTrash(paths).then(() => {
+            window.dispatchEvent(new Event('x:desktop-files-changed'));
+            window.dispatchEvent(new Event('x:fs-changed'));
+            void loadTrashCount();
+          }).catch((err) => {
+            addNotification({
+              type: 'error',
+              title: '无法移到废纸篓',
+              message: err instanceof Error ? err.message : '操作失败',
+            });
+          });
+        }}
+      >
+        <div className={`relative w-16 h-16 rounded-[18px] shadow-md flex items-center justify-center ${
+          trashDropActive ? 'ring-2 ring-sky-400' : ''
+        }`}
+          style={{ background: trashCount > 0 ? 'linear-gradient(145deg, #94a3b8 0%, #334155 100%)' : 'linear-gradient(145deg, #cbd5e1 0%, #64748b 100%)' }}
+        >
+          <Trash2 size={28} className="text-white drop-shadow-sm" />
+          {trashCount > 0 && (
+            <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 bg-desktop-accent rounded-full flex items-center justify-center text-[10px] font-semibold text-white">
+              {trashCount}
+            </span>
+          )}
+        </div>
+        <span className="mt-1 text-[11px] text-white drop-shadow-lg text-center">废纸篓</span>
+      </div>
 
       {/* 拖拽中的悬浮图标预览 */}
       {dragState?.moved && (
@@ -1028,6 +1475,19 @@ export function DesktopIcons() {
           </div>
         </div>
       )}
+      <QuickLookOverlay target={quickLook} onClose={() => setQuickLook(null)} />
+      <GetInfoPanel
+        info={info}
+        onClose={() => setInfo(null)}
+        onToggleTag={(tag) => {
+          if (!info) return;
+          const next = info.tags?.includes(tag) ? (info.tags || []).filter((item) => item !== tag) : [...(info.tags || []), tag];
+          void api.setFileTags(info.path, next).then((result) => {
+            setInfo({ ...info, tags: result.tags });
+            void loadDesktopFiles();
+          });
+        }}
+      />
     </div>
   );
 }
