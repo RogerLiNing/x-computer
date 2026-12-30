@@ -1207,8 +1207,52 @@ export const api = {
   deleteFile: (path: string) =>
     request('/fs/delete', { method: 'POST', body: JSON.stringify({ path }) }),
 
+  listTrash: () =>
+    request<{ items: Array<{ id: string; name: string; originalPath: string; type: 'file' | 'directory'; size: number; deletedAt: string }> }>('/fs/trash'),
+
+  moveToTrash: (paths: string[]) =>
+    request<{ success: boolean; items: Array<{ id: string; name: string; originalPath: string }> }>('/fs/trash', {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    }),
+
+  restoreTrash: (ids: string[]) =>
+    request<{ success: boolean; restored: Array<{ id: string; path: string }> }>('/fs/trash/restore', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
+  emptyTrash: () =>
+    request<{ success: boolean; count: number }>('/fs/trash/empty', { method: 'POST', body: JSON.stringify({}) }),
+
+  deleteTrashItems: (ids: string[]) =>
+    request<{ success: boolean; count: number }>('/fs/trash/delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
   renameFile: (oldPath: string, newPath: string) =>
     request('/fs/rename', { method: 'POST', body: JSON.stringify({ oldPath, newPath }) }),
+
+  copyFiles: (paths: string[], destDir: string, duplicate = false) =>
+    request<{ success: boolean; copied: Array<{ from: string; to: string }> }>('/fs/copy', {
+      method: 'POST',
+      body: JSON.stringify({ paths, destDir, duplicate }),
+    }),
+
+  listFileTags: () =>
+    request<{ tags: Record<string, string[]> }>('/fs/tags'),
+
+  setFileTags: (path: string, tags: string[]) =>
+    request<{ success: boolean; path: string; tags: string[] }>('/fs/tags', {
+      method: 'POST',
+      body: JSON.stringify({ path, tags }),
+    }),
+
+  statFile: (path: string) =>
+    request<{ path: string; size: number; modified: string; isDirectory: boolean; tags?: string[] }>(
+      `/fs/stat?path=${encodeURIComponent(path)}`,
+    ),
 
   /** 下载文件：支持 Range 断点续传（带 X-User-Id） */
   downloadFile: async (

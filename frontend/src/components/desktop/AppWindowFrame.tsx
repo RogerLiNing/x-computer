@@ -108,11 +108,15 @@ export const AppWindowFrame = React.memo(function AppWindowFrame({ window: win }
   return (
     <div
       ref={frameRef}
+      data-app-window={win.id}
       className={`absolute pointer-events-auto flex flex-col overflow-hidden sm:rounded-xl ${isMobileWindow ? 'safe-area-pb' : ''} ${
         win.isFocused ? 'shadow-window-focused ring-1 ring-desktop-highlight/20' : 'shadow-window'
       } ${win.isMaximized || isMobileWindow ? 'rounded-none' : ''}`}
       style={style}
       onMouseDown={() => focusWindow(win.id)}
+      onContextMenu={(e) => {
+        e.stopPropagation();
+      }}
     >
       {/* Title bar：移动端增高触控区域 */}
       <div
