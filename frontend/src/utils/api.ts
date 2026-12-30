@@ -1274,24 +1274,127 @@ export const api = {
       body: JSON.stringify({ archive, dest, overwrite }),
     }),
 
-  /** 上传文件到沙箱：FormData，字段名 file，可选 path（目标路径）。带 X-User-Id 以使用当前用户沙箱。 */
-  uploadFile: async (file: File, targetPath?: string) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    if (targetPath) formData.append('path', targetPath);
-    const headers: Record<string, string> = {};
+  /** 上传文件到沙箱：小文件直接 multipart 上传，大文件（>4MB）自动分片流式上传并支持单片重试与进度回调。 */
+  uploadFile: async (
+    file: File,
+    targetPath?: string,
+    options?: { onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal },
+  ) => {
+    const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB，兼容各类反向代理单次请求体大小限制
+    const authHeaders: Record<string, string> = {};
     const userId = getUserIdOrNull();
-    if (userId) headers['X-User-Id'] = userId;
-    const res = await fetch('/api/fs/upload', {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Upload failed' }));
-      throw new Error(err.error || 'Upload failed');
+    if (userId) authHeaders['X-User-Id'] = userId;
+
+    const extractError = async (res: Response): Promise<string> => {
+      const parsed = await res.json().catch(() => null);
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        return parsed.error;
+      }
+      if (res.status === 413) return '文件超出服务器单次请求大小限制 (413)';
+      if (res.status === 502 || res.status === 504) return `服务器响应超时 (HTTP ${res.status})，请重试`;
+      return `上传失败 (HTTP ${res.status})`;
+    };
+
+    // 小文件直传（减少额外往返）
+    if (file.size <= CHUNK_SIZE) {
+      const formData = new FormData();
+      formData.append('file', file);
+      if (targetPath) formData.append('path', targetPath);
+      const res = await fetch('/api/fs/upload', {
+        method: 'POST',
+        headers: authHeaders,
+        body: formData,
+        signal: options?.signal,
+      });
+      if (!res.ok) {
+        throw new Error(await extractError(res));
+      }
+      options?.onProgress?.(file.size, file.size);
+      return res.json() as Promise<{ success: boolean; path: string; fileName: string; size: number }>;
     }
-    return res.json() as Promise<{ success: boolean; path: string; fileName: string; size: number }>;
+
+    // 大文件分片上传：init -> 逐片 PUT（含重试）-> complete
+    const finalTargetPath = (targetPath || file.name).trim();
+    const initRes = await fetch('/api/fs/upload/init', {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: finalTargetPath,
+        size: file.size,
+        chunkSize: CHUNK_SIZE,
+      }),
+      signal: options?.signal,
+    });
+    if (!initRes.ok) {
+      throw new Error(await extractError(initRes));
+    }
+    const initData = (await initRes.json()) as {
+      uploadId: string;
+      chunkSize: number;
+      totalChunks: number;
+    };
+    const { uploadId, chunkSize, totalChunks } = initData;
+
+    try {
+      options?.onProgress?.(0, file.size);
+      for (let index = 0; index < totalChunks; index++) {
+        const start = index * chunkSize;
+        const end = Math.min(file.size, start + chunkSize);
+        const chunkBlob = file.slice(start, end);
+
+        let lastErr: Error | null = null;
+        let nonRetryable = false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const chunkRes = await fetch(`/api/fs/upload/${encodeURIComponent(uploadId)}/chunk?index=${index}`, {
+              method: 'PUT',
+              headers: {
+                ...authHeaders,
+                'Content-Type': 'application/octet-stream',
+              },
+              body: chunkBlob,
+              signal: options?.signal,
+            });
+            if (chunkRes.ok) {
+              lastErr = null;
+              break;
+            }
+            const errMsg = await extractError(chunkRes);
+            lastErr = new Error(errMsg);
+            // 仅对 5xx / 429 重试，4xx 立即失败
+            if (chunkRes.status < 500 && chunkRes.status !== 429) {
+              nonRetryable = true;
+              break;
+            }
+          } catch (err) {
+            if (options?.signal?.aborted) throw err;
+            lastErr = err instanceof Error ? err : new Error(String(err));
+          }
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+          }
+        }
+        if (nonRetryable || lastErr) throw lastErr;
+        options?.onProgress?.(end, file.size);
+      }
+
+      const completeRes = await fetch(`/api/fs/upload/${encodeURIComponent(uploadId)}/complete`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        signal: options?.signal,
+      });
+      if (!completeRes.ok) {
+        throw new Error(await extractError(completeRes));
+      }
+      return completeRes.json() as Promise<{ success: boolean; path: string; fileName: string; size: number }>;
+    } catch (err) {
+      // 失败或取消时通知后端清理临时分片文件
+      fetch(`/api/fs/upload/${encodeURIComponent(uploadId)}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      }).catch(() => {});
+      throw err;
+    }
   },
 
   // Shell (new)

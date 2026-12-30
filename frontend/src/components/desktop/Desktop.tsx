@@ -239,8 +239,11 @@ export function Desktop() {
           if (!items.length) return;
           setDesktopUploading(`正在上传 ${items.length} 个文件到桌面…`);
           try {
-            const res = await uploadDroppedFiles(items, '桌面', (done, total, name) => {
-              if (done < total) setDesktopUploading(`正在上传 (${done + 1}/${total}) ${name}`);
+            const res = await uploadDroppedFiles(items, '桌面', (done, total, name, percent) => {
+              if (done < total) {
+                const pctText = typeof percent === 'number' ? ` (${percent}%)` : '';
+                setDesktopUploading(`正在上传 (${done + 1}/${total}) ${name}${pctText}`);
+              }
             });
             if (res.uploaded.length > 0) {
               addNotification({
@@ -253,7 +256,7 @@ export function Desktop() {
             if (res.failed.length > 0) {
               addNotification({
                 type: 'error',
-                title: '部分文件上传失败',
+                title: res.uploaded.length > 0 ? '部分文件上传失败' : '文件上传失败',
                 message: res.failed.map((f) => `${f.name}: ${f.error}`).join('；'),
               });
             }

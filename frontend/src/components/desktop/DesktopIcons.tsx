@@ -551,7 +551,7 @@ export function DesktopIcons() {
       if (res.failed.length > 0) {
         addNotification({
           type: 'error',
-          title: '部分文件上传失败',
+          title: res.uploaded.length > 0 ? '部分文件上传失败' : '文件上传失败',
           message: res.failed.map((f) => `${f.name}: ${f.error}`).join('；'),
         });
       }

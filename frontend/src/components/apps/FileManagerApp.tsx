@@ -425,8 +425,11 @@ export function FileManagerApp({ windowId, metadata }: Props) {
       if (!items.length) return;
       setUploadingHint(`正在上传 ${items.length} 个文件…`);
       try {
-        const res = await uploadDroppedFiles(items, targetDir, (done, total, name) => {
-          if (done < total) setUploadingHint(`正在上传 (${done + 1}/${total}) ${name}`);
+        const res = await uploadDroppedFiles(items, targetDir, (done, total, name, percent) => {
+          if (done < total) {
+            const pctText = typeof percent === 'number' ? ` (${percent}%)` : '';
+            setUploadingHint(`正在上传 (${done + 1}/${total}) ${name}${pctText}`);
+          }
         });
         if (res.uploaded.length > 0) {
           addNotification({
@@ -442,7 +445,7 @@ export function FileManagerApp({ windowId, metadata }: Props) {
         if (res.failed.length > 0) {
           addNotification({
             type: 'error',
-            title: '部分文件上传失败',
+            title: res.uploaded.length > 0 ? '部分文件上传失败' : '文件上传失败',
             message: res.failed.map((f) => `${f.name}: ${f.error}`).join('；'),
           });
         }

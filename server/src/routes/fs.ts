@@ -1,4 +1,4 @@
-import { Router, type Request, type Response } from 'express';
+import express, { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -14,6 +14,7 @@ import { resolveSandboxOwnerId } from '../middleware/sandboxOwner.js';
 import { broadcastToUser } from '../wsBroadcast.js';
 import { contentRangeHeader, parseByteRange } from '../tooling/httpRange.js';
 import { getDownloadArchiveStore } from '../tooling/DownloadArchiveStore.js';
+import { getUploadSessionStore } from '../tooling/UploadSessionStore.js';
 import { clampTtlSeconds, getDirTtlInfo, TTL_PRESETS, writeTtlConfig } from '../tooling/ttlFolder.js';
 import {
   compressToZip,
@@ -491,6 +492,100 @@ export function createFSRouter(sandboxFS: SandboxFS, userSandboxManager?: UserSa
       res.json({ success: true, path: filePath });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  /** 分片上传（大文件）：1. 初始化上传会话 */
+  router.post('/upload/init', async (req, res) => {
+    try {
+      const owner = resolveSandboxOwnerId(req);
+      if (!owner) {
+        res.status(401).json({ error: '缺少上传身份，请先登录' });
+        return;
+      }
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const targetPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+      const size = Number(req.body?.size);
+      const chunkSize = req.body?.chunkSize !== undefined ? Number(req.body.chunkSize) : undefined;
+      if (!targetPath || targetPath.includes('..')) {
+        res.status(400).json({ error: 'Invalid path' });
+        return;
+      }
+      const pathNorm = targetPath.replace(/^\/+/, '');
+      await fs.validateWritablePath(pathNorm);
+      const store = getUploadSessionStore();
+      const session = await store.init({
+        ownerKey: owner,
+        targetPath: pathNorm,
+        totalSize: size,
+        chunkSize,
+      });
+      res.json(session);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || '初始化分片上传失败' });
+    }
+  });
+
+  /** 分片上传（大文件）：2. 上传单个分片（application/octet-stream） */
+  router.put(
+    '/upload/:id/chunk',
+    express.raw({ type: 'application/octet-stream', limit: '20mb' }),
+    async (req, res) => {
+      try {
+        const owner = resolveSandboxOwnerId(req);
+        if (!owner) {
+          res.status(401).json({ error: '缺少上传身份，请先登录' });
+          return;
+        }
+        const id = String(req.params.id || '');
+        const rawIndex = req.query.index ?? req.headers['x-chunk-index'];
+        const chunkIndex = Number(rawIndex);
+        if (!Buffer.isBuffer(req.body)) {
+          res.status(400).json({ error: '分片数据无效，请使用 application/octet-stream' });
+          return;
+        }
+        const store = getUploadSessionStore();
+        const result = await store.writeChunk(id, owner, chunkIndex, req.body);
+        res.json({ success: true, ...result });
+      } catch (err: any) {
+        res.status(400).json({ error: err.message || '分片上传失败' });
+      }
+    },
+  );
+
+  /** 分片上传（大文件）：3. 合并落盘到用户沙箱 */
+  router.post('/upload/:id/complete', async (req, res) => {
+    try {
+      const owner = resolveSandboxOwnerId(req);
+      if (!owner) {
+        res.status(401).json({ error: '缺少上传身份，请先登录' });
+        return;
+      }
+      const fs = await getUserFS(req, sandboxFS, userSandboxManager, db);
+      const id = String(req.params.id || '');
+      const store = getUploadSessionStore();
+      const result = await store.complete(id, owner, fs);
+      notifyFsChanged(req, result.path, 'upload');
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || '完成上传失败' });
+    }
+  });
+
+  /** 分片上传（大文件）：取消并清理临时文件 */
+  router.delete('/upload/:id', async (req, res) => {
+    try {
+      const owner = resolveSandboxOwnerId(req);
+      if (!owner) {
+        res.status(401).json({ error: '缺少上传身份' });
+        return;
+      }
+      const id = String(req.params.id || '');
+      const store = getUploadSessionStore();
+      await store.abort(id, owner);
+      res.json({ success: true });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || '取消上传失败' });
     }
   });
 

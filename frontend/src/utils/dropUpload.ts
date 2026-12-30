@@ -111,7 +111,7 @@ function sanitizeSegment(seg: string): string {
 export async function uploadDroppedFiles(
   items: DroppedFileItem[],
   targetDir: string,
-  onProgress?: (done: number, total: number, currentName: string) => void,
+  onProgress?: (done: number, total: number, currentName: string, currentFilePercent?: number) => void,
 ): Promise<BatchUploadResult> {
   const cleanDir = targetDir.replace(/^\/+|\/+$/g, '');
   const uploaded: Array<{ name: string; path: string }> = [];
@@ -119,7 +119,7 @@ export async function uploadDroppedFiles(
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
-    onProgress?.(i, items.length, item.file.name);
+    onProgress?.(i, items.length, item.file.name, item.file.size > 4 * 1024 * 1024 ? 0 : undefined);
     const safeRel = item.relativePath
       .split('/')
       .filter((s) => s && s !== '.' && s !== '..')
@@ -127,7 +127,14 @@ export async function uploadDroppedFiles(
       .join('/');
     const targetPath = cleanDir ? `${cleanDir}/${safeRel}` : safeRel;
     try {
-      const res = await api.uploadFile(item.file, targetPath);
+      const res = await api.uploadFile(item.file, targetPath, {
+        onProgress: (loaded, total) => {
+          if (total > 4 * 1024 * 1024) {
+            const pct = Math.min(100, Math.round((loaded / total) * 100));
+            onProgress?.(i, items.length, item.file.name, pct);
+          }
+        },
+      });
       uploaded.push({ name: item.file.name, path: res?.path || targetPath });
     } catch (err) {
       failed.push({

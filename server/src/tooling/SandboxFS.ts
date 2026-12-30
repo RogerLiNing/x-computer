@@ -1,7 +1,8 @@
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
-import {constants, createReadStream} from 'node:fs';
+import {constants, createReadStream, createWriteStream} from 'node:fs';
+import {pipeline} from 'node:stream/promises';
 import type {Readable} from 'node:stream';
 import type { SubscriptionService } from '../subscription/SubscriptionService.js';
 import { enrichListWithTtl, markFileEntered, onPathRenamed } from './ttlFolder.js';
@@ -283,6 +284,39 @@ export class SandboxFS {
     await fs.writeFile(resolved, data);
     this.recordStorageChange(data.length - oldSize);
     await this.trackTtlEntry(filePath);
+  }
+
+  /** 校验路径在当前沙箱中是否合法可写（不实际创建文件） */
+  async validateWritablePath(filePath: string): Promise<void> {
+    await this.resolve(filePath);
+  }
+
+  /** 将宿主机临时文件流式落盘到沙箱目标路径（避免大文件整份读入内存） */
+  async writeFromFile(filePath: string, sourceAbsPath: string): Promise<number> {
+    const resolved = await this.resolve(filePath);
+    const dir = path.dirname(resolved);
+    await fs.mkdir(dir, { recursive: true });
+
+    let oldSize = 0;
+    try {
+      const stat = await fs.stat(resolved);
+      oldSize = stat.size;
+    } catch {
+      // 文件不存在
+    }
+
+    try {
+      await fs.rename(sourceAbsPath, resolved);
+    } catch (err: any) {
+      if (err?.code !== 'EXDEV') throw err;
+      await pipeline(createReadStream(sourceAbsPath), createWriteStream(resolved));
+      await fs.unlink(sourceAbsPath).catch(() => {});
+    }
+
+    const newStat = await fs.stat(resolved);
+    this.recordStorageChange(newStat.size - oldSize);
+    await this.trackTtlEntry(filePath);
+    return newStat.size;
   }
 
   /** Publish a new version without overwriting an existing file or following its links. */

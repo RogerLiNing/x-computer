@@ -193,6 +193,16 @@ export class SpaceAwareFS extends SandboxFS {
     return target.fs.writeBinary(target.path, data);
   }
 
+  override async validateWritablePath(filePath: string): Promise<void> {
+    const target = await this.writable(filePath);
+    return target.fs.validateWritablePath(target.path);
+  }
+
+  override async writeFromFile(filePath: string, sourceAbsPath: string): Promise<number> {
+    const target = await this.writable(filePath);
+    return target.fs.writeFromFile(target.path, sourceAbsPath);
+  }
+
   override async writeBinaryNew(filePath: string, data: Buffer): Promise<void> {
     const target = await this.writable(filePath);
     return target.fs.writeBinaryNew(target.path, data);
